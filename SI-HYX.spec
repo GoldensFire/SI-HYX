@@ -65,7 +65,7 @@ hiddenimports += collect_submodules('sudachipy')
 hiddenimports += ['sudachidict_core']
 datas += collect_data_files('sudachipy')
 datas += collect_data_files('sudachidict_core')
-for _pkg in ('soundfile', 'qtawesome', 'tzdata'):
+for _pkg in ('soundfile', 'qtawesome', 'tzdata', 'cryptography'):
     _d, _b, _h = collect_all(_pkg)
     datas += _d; binaries += _b; hiddenimports += _h
 # RapidOCR resolves model metadata and dictionaries as package data. Its

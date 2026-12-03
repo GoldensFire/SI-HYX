@@ -4,6 +4,8 @@
 """Монтаж: аудиодорожки, внешняя озвучка и субтитры (поиск, оверлей, правка)."""
 import re
 
+from PyQt6.QtCore import QThread, pyqtSignal
+
 import edit_tab as _api
 import pgs_subtitles
 from sip_notify import prime_disconnect_notify
@@ -87,6 +89,148 @@ def drop_audio(cmd: list, out: str) -> list:
     return cmd
 
 
+class _SubEditLoadWorker(QThread):
+    """Фоновое извлечение дорожки субтитров для окна «Редактировать субтитры».
+    Не блокирует интерфейс на тяжёлых контейнерах (4K MKV и т.п.)."""
+
+    done = pyqtSignal(int, object, object, object, object)
+
+    def __init__(self, src, rel_idx, codec, kind, ref, token,
+                 try_ass=True, parent=None):
+        super().__init__(parent)
+        self.src = str(src)
+        self.rel_idx = int(rel_idx)
+        self.codec = (codec or "").lower()
+        self.kind = kind
+        self.ref = ref
+        self.token = int(token)
+        self.try_ass = bool(try_ass)
+        self._stopped = False
+        self._proc = None
+
+    def stop(self):
+        self._stopped = True
+        p = self._proc
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    def _run_ffmpeg(self, cmd, timeout=180):
+        if self._stopped:
+            return False
+        kw = {'creationflags': _api.CREATE_NO_WINDOW} if _api.os.name == 'nt' else {}
+        proc = None
+        try:
+            proc = _api.subprocess.Popen(
+                cmd, stdout=_api.subprocess.DEVNULL,
+                stderr=_api.subprocess.DEVNULL, **kw)
+            self._proc = proc
+            if self._stopped:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return False
+            proc.wait(timeout=timeout)
+            return (not self._stopped) and proc.returncode == 0
+        except Exception:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            return False
+        finally:
+            self._proc = None
+            if proc is not None:
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+
+    def _extract_ass(self):
+        tmp = None
+        try:
+            tf = _api.tempfile.NamedTemporaryFile(delete=False, suffix=".ass")
+            tmp = tf.name
+            tf.close()
+            cmd = [_api.FFMPEG, "-y"]
+            ext = _api.os.path.splitext(self.src)[1].lower()
+            if ext in ('.ass', '.ssa'):
+                try:
+                    cmd += ["-sub_charenc", _api.subtitle_text_encoding(self.src)]
+                except Exception:
+                    pass
+            cmd += ["-i", self.src, "-map", f"0:s:{self.rel_idx}",
+                    "-c:s", "ass", tmp]
+            if not self._run_ffmpeg(cmd):
+                return None
+            if not _api.os.path.exists(tmp) or _api.os.path.getsize(tmp) <= 0:
+                return None
+            with open(tmp, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except Exception:
+            return None
+        finally:
+            if tmp:
+                try:
+                    _api.os.remove(tmp)
+                except OSError:
+                    pass
+        if self.codec == "mov_text" and not self._stopped:
+            size = subtitle_style.video_size(self.src)
+            if size:
+                text = subtitle_style.set_play_res(text, size)
+        return text
+
+    def _extract_srt(self):
+        if self.kind == 'ext' and self.src.lower().endswith('.srt'):
+            try:
+                return _api.read_subtitle_text(self.src)
+            except Exception:
+                pass
+        tmp = None
+        try:
+            tf = _api.tempfile.NamedTemporaryFile(delete=False, suffix=".srt")
+            tmp = tf.name
+            tf.close()
+            cmd = [_api.FFMPEG, "-y", "-i", self.src,
+                   "-map", f"0:s:{self.rel_idx}", tmp]
+            if not self._run_ffmpeg(cmd):
+                return None
+            if _api.os.path.exists(tmp) and _api.os.path.getsize(tmp) > 0:
+                with open(tmp, "r", encoding="utf-8", errors="replace") as f:
+                    return f.read()
+        except Exception:
+            return None
+        finally:
+            if tmp:
+                try:
+                    _api.os.remove(tmp)
+                except OSError:
+                    pass
+        return None
+
+    def run(self):
+        cues, original = None, None
+        try:
+            if self.try_ass and self.codec in ('ass', 'ssa', 'mov_text'):
+                original = self._extract_ass()
+                cues = subtitle_style.edit_cues(original) if original else None
+                if not cues:
+                    original = None
+            if not cues and not self._stopped:
+                srt = self._extract_srt()
+                cues = _api._parse_srt(srt) if srt else None
+        except Exception:
+            cues, original = None, None
+        if self._stopped:
+            cues, original = None, None
+        self.done.emit(self.token, self.kind, self.ref, cues, original)
+
+
 class EditTabTracksMixin:
     """Монтаж: аудиодорожки, внешняя озвучка и субтитры (поиск, оверлей, правка)."""
 
@@ -146,6 +290,7 @@ class EditTabTracksMixin:
         self._loading_tracks = True
         # Новый файл → сбрасываем оверлей субтитров от предыдущего (combo
         # переустанавливается на «Выкл», но on_sub_track_changed под флагом молчит).
+        self._cancel_sub_edit_load()
         self._stop_sub_extractor()
         self._stop_ass()
         self._sub_cues = []
@@ -777,6 +922,140 @@ class EditTabTracksMixin:
             return
         self.create_subtitles()
 
+    def _sub_entry_info(self, kind, ref):
+        """(src, rel_idx, codec) для элемента self._sub_entries или (None, 0, '')."""
+        try:
+            if kind == 'emb':
+                src, idx = self.actual_source_file, ref
+                codec = (self._sub_streams[ref].get('codec_name') or '').lower()
+                return src, idx, codec
+            if kind == 'ext':
+                codec = _api.os.path.splitext(str(ref))[1].lower().lstrip('.')
+                return ref, 0, codec
+        except Exception:
+            pass
+        return None, 0, ''
+
+    def _fast_subtitles_for_edit(self, kind, ref):
+        """Пробует получить (cues, original_ass) для правки без запуска ffmpeg —
+        из уже извлечённых дорожек плеера или внешнего текстового файла."""
+        src, _idx, codec = self._sub_entry_info(kind, ref)
+        if not src:
+            return None, None
+        if codec in ('ass', 'ssa', 'mov_text'):
+            path = None
+            if kind == 'ext' and codec in ('ass', 'ssa'):
+                path = ref
+            elif (getattr(self, "_sub_use_ass", False)
+                  and getattr(self, "_sub_sel_entry", None) == (kind, ref)):
+                path = getattr(self, "_ass_path", None)
+            if path:
+                try:
+                    text = _api.read_subtitle_text(path)
+                except Exception:
+                    text = None
+                cues = subtitle_style.edit_cues(text) if text else None
+                if cues:
+                    return cues, text
+        else:
+            shown = list(getattr(self, "_sub_cues", None) or [])
+            if shown and getattr(self, "_sub_sel_entry", None) == (kind, ref):
+                return shown, None
+            if kind == 'ext' and str(ref).lower().endswith('.srt'):
+                try:
+                    srt = _api.read_subtitle_text(ref)
+                    cues = _api._parse_srt(srt) if srt else None
+                    if cues:
+                        return cues, None
+                except Exception:
+                    pass
+        return None, None
+
+    def _set_sub_edit_busy(self, busy, status=""):
+        self._sub_edit_busy = bool(busy)
+        btn_edit = getattr(self, "btn_edit_subs", None)
+        if btn_edit is not None:
+            btn_edit.setEnabled(not busy)
+        btn_create = getattr(self, "btn_create_subs", None)
+        if btn_create is not None:
+            has_visual = bool(self.actual_source_file
+                              or getattr(self, "is_still_image", False))
+            btn_create.setEnabled((not busy) and has_visual)
+        try:
+            if status:
+                self.log_label.setText(status)
+                self._report_progress(0, status)
+            elif not busy:
+                self._report_progress(0, "")
+        except Exception:
+            pass
+
+    def _cancel_sub_edit_load(self):
+        """Отменяет ожидающееся/идущее фоновое извлечение субтитров для правки."""
+        self._pending_sub_edit = None
+        w = getattr(self, "_sub_edit_worker", None)
+        if w is not None:
+            try:
+                w.done.disconnect()
+            except Exception:
+                pass
+            try:
+                w.stop()
+            except Exception:
+                pass
+            self._sub_edit_worker = None
+        if getattr(self, "_sub_edit_busy", False):
+            self._set_sub_edit_busy(False)
+
+    def _start_sub_edit_worker(self, src, sub_idx, codec, kind, ref, try_ass=True):
+        worker = _SubEditLoadWorker(
+            src, sub_idx, codec, kind, ref, self._sub_token,
+            try_ass=try_ass, parent=self)
+        worker.done.connect(self._on_sub_edit_loaded)
+        worker.finished.connect(worker.deleteLater)
+        self._sub_edit_worker = worker
+        self._set_sub_edit_busy(True, "Извлекаю субтитры для редактирования…")
+        worker.start()
+
+    def _finish_pending_sub_edit(self, token):
+        pending = getattr(self, "_pending_sub_edit", None)
+        if pending is None or pending[0] != token:
+            return
+        self._pending_sub_edit = None
+        self._set_sub_edit_busy(False)
+        _tok, kind, ref = pending
+        if getattr(self, "_sub_sel_entry", None) != (kind, ref):
+            return
+        cues_arg, original = self._fast_subtitles_for_edit(kind, ref)
+        if cues_arg:
+            self._open_subtitle_creator(cues_arg, original)
+            return
+        # Если ASS извлёкся, но разобрать события не вышло — пробуем запасной
+        # путь через SRT в фоне, как раньше делал _extract_srt_for_entry.
+        src, sub_idx, codec = self._sub_entry_info(kind, ref)
+        if (src and codec in ('ass', 'ssa', 'mov_text')
+                and getattr(self, "_sub_use_ass", False)):
+            self._start_sub_edit_worker(src, sub_idx, codec, kind, ref, try_ass=False)
+            return
+        _api.msgbox_warning(
+            self, "Субтитры",
+            "Не удалось получить текст этой дорожки для "
+            "редактирования (возможно, это субтитры-картинки).")
+
+    def _on_sub_edit_loaded(self, token, kind, ref, cues, original):
+        if getattr(self, "_sub_edit_worker", None) is self.sender():
+            self._sub_edit_worker = None
+        self._set_sub_edit_busy(False)
+        if token != self._sub_token or getattr(self, "_sub_sel_entry", None) != (kind, ref):
+            return
+        if not cues:
+            _api.msgbox_warning(
+                self, "Субтитры",
+                "Не удалось получить текст этой дорожки для "
+                "редактирования (возможно, это субтитры-картинки).")
+            return
+        self._open_subtitle_creator(cues, original)
+
     def create_subtitles(self):
         """«Создать субтитры»: окно с репликами (текст+тайминг), стилем и
         позицией на экране. Если в Монтаже выбрана дорожка субтитров (cmb_subs)
@@ -797,7 +1076,8 @@ class EditTabTracksMixin:
             _api.msgbox_information(self, "Субтитры",
                                "Дождитесь подготовки превью и повторите.")
             return
-        cues_arg, original = None, None
+        if getattr(self, "_sub_edit_busy", False):
+            return
         idx = self.cmb_subs.currentIndex()
         if 0 < idx <= len(self._sub_entries):
             kind, ref = self._sub_entries[idx - 1]
@@ -813,23 +1093,41 @@ class EditTabTracksMixin:
                     "«Выкл» и создайте субтитры с нуля.")
                 return
             if kind != 'more':
-                original = self._entry_ass_text(kind, ref)
-                cues_arg = subtitle_style.edit_cues(original) if original else None
-                if not cues_arg:
-                    original = None
-                    shown = list(getattr(self, "_sub_cues", None) or [])
-                    if shown and getattr(self, "_sub_sel_entry", None) == (kind, ref):
-                        # Реплики этой дорожки уже разобраны для показа в плеере.
-                        cues_arg = shown
-                    else:
-                        srt = self._extract_srt_for_entry(kind, ref)
-                        cues_arg = _api._parse_srt(srt) if srt else None
-                if not cues_arg:
+                cues_arg, original = self._fast_subtitles_for_edit(kind, ref)
+                if cues_arg:
+                    self._open_subtitle_creator(cues_arg, original)
+                    return
+                src, sub_idx, codec = self._sub_entry_info(kind, ref)
+                if not src:
                     _api.msgbox_warning(
                         self, "Субтитры",
                         "Не удалось получить текст этой дорожки для "
                         "редактирования (возможно, это субтитры-картинки).")
                     return
+                # Если плеер уже извлекает эту же дорожку в фоне (AssExtractor /
+                # SubtitleExtractor) — ждём её результат, а не гоняем второй
+                # ffmpeg по всему 4K MKV и не вешаем GUI-поток.
+                same_sel = getattr(self, "_sub_sel_entry", None) == (kind, ref)
+                styled = codec in ('ass', 'ssa', 'mov_text')
+                ass_ex = getattr(self, "_ass_extractor", None)
+                sub_ex = getattr(self, "_sub_extractor", None)
+                if (same_sel and styled and ass_ex is not None
+                        and ass_ex.isRunning()
+                        and getattr(ass_ex, "token", None) == self._sub_token):
+                    self._pending_sub_edit = (self._sub_token, kind, ref)
+                    self._set_sub_edit_busy(True, "Извлекаю субтитры для редактирования…")
+                    return
+                if (same_sel and not styled and sub_ex is not None
+                        and sub_ex.isRunning()
+                        and getattr(sub_ex, "token", None) == self._sub_token):
+                    self._pending_sub_edit = (self._sub_token, kind, ref)
+                    self._set_sub_edit_busy(True, "Извлекаю субтитры для редактирования…")
+                    return
+                self._start_sub_edit_worker(src, sub_idx, codec, kind, ref)
+                return
+        self._open_subtitle_creator(None, None)
+
+    def _open_subtitle_creator(self, cues_arg, original):
         editing = cues_arg is not None
         # Диапазон — ровно та обрезка, что выделена в Монтаже (current_in/
         # current_out), а не всё видео целиком: превью/таймлайн диалога
@@ -1115,6 +1413,7 @@ class EditTabTracksMixin:
         remember = getattr(self, "_session_remember_tracks", None)
         if remember is not None:
             remember()                  # выбор этого файла — до следующего запуска
+        self._cancel_sub_edit_load()
         self._stop_sub_extractor()
         self._stop_ass()
         self._sub_cues = []
@@ -1295,6 +1594,8 @@ class EditTabTracksMixin:
                 self._sub_threads.append(ex)
                 self._sub_extractor = ex
                 ex.start()
+            else:
+                self._finish_pending_sub_edit(token)
             return
         try:
             codec = getattr(self, "_cur_sub_codec", "")
@@ -1316,6 +1617,7 @@ class EditTabTracksMixin:
                 self._ass = None
             try: _api.os.remove(path)
             except Exception: pass
+        self._finish_pending_sub_edit(token)
 
     def _new_ass_renderer(self, codec, ass_text):
         """libass-рендер дорожки (без загруженного трека) — так, как её рисует
@@ -1419,6 +1721,7 @@ class EditTabTracksMixin:
             self._update_subtitle(self._sub_now_s())
         except Exception:
             pass
+        self._finish_pending_sub_edit(token)
 
     def _subtitle_at(self, pos_s):
         for start, end, body in self._sub_cues:
@@ -1585,7 +1888,16 @@ class EditTabTracksMixin:
             except Exception:
                 text = None
         elif burn_idx is not None and burn_idx >= 0:
-            text = subtitle_style.extract_ass(src, burn_idx)
+            if (getattr(self, "_sub_use_ass", False)
+                    and getattr(self, "_sub_sel_entry", None) == ('emb', burn_idx)
+                    and str(src) == str(self.actual_source_file)
+                    and getattr(self, "_ass_path", None)):
+                try:
+                    text = _api.read_subtitle_text(self._ass_path)
+                except Exception:
+                    text = None
+            if text is None:
+                text = subtitle_style.extract_ass(src, burn_idx)
         return subtitle_style.play_res(text) if text else None
 
     def _subtitle_fonts_dir(self, src):

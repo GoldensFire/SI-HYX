@@ -37,7 +37,7 @@ class AssExtractor(_api.QThread):
                 if _api.os.name == 'nt':
                     kw['creationflags'] = _api.CREATE_NO_WINDOW
                 _api.subprocess.run(cmd, stdout=_api.subprocess.DEVNULL,
-                               stderr=_api.subprocess.DEVNULL, timeout=120, **kw)
+                               stderr=_api.subprocess.DEVNULL, timeout=180, **kw)
             if not (_api.os.path.exists(out) and _api.os.path.getsize(out) > 0):
                 try: _api.os.remove(out)
                 except Exception: pass

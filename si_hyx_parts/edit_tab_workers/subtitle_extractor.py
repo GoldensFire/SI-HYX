@@ -42,7 +42,7 @@ class SubtitleExtractor(_api.QThread):
                 if _api.os.name == 'nt':
                     kw['creationflags'] = _api.CREATE_NO_WINDOW
                 _api.subprocess.run(cmd, stdout=_api.subprocess.DEVNULL,
-                               stderr=_api.subprocess.DEVNULL, timeout=90, **kw)
+                               stderr=_api.subprocess.DEVNULL, timeout=180, **kw)
                 if _api.os.path.exists(tmp) and _api.os.path.getsize(tmp) > 0:
                     with open(tmp, 'r', encoding='utf-8', errors='replace') as f:
                         cues = _api._parse_srt(f.read())

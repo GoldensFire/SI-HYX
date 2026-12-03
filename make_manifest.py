@@ -171,7 +171,7 @@ def cmd_keygen(out_path: str):
 
 
 def cmd_manifest(app_dir: str, dist_dir: str, update_zip: str, full_zip: str,
-                 reuse_binver: bool = False):
+                 reuse_binver: bool = False, bin_zip: str = ""):
     # APP_VERSION берём из config.py (скрипт лежит рядом с ним)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import config
@@ -198,6 +198,11 @@ def cmd_manifest(app_dir: str, dist_dir: str, update_zip: str, full_zip: str,
         "full_sha": _sha256_file(full_zip),
         "silent": bool(getattr(config, "SILENT_UPDATE", False)),
     }
+    if bin_zip:
+        if not os.path.isfile(bin_zip):
+            print(f"[ERROR] bin archive not found: {bin_zip}")
+            sys.exit(1)
+        manifest["bin_zip_sha"] = _sha256_file(bin_zip)
     signing_key = os.environ.get("SIHYX_MANIFEST_SIGNING_KEY", "").strip()
     if signing_key:
         manifest["signature"] = sign_manifest(manifest, signing_key)
@@ -219,13 +224,26 @@ def main():
         cmd_keygen(args[1])
         return
     if len(args) >= 5 and args[0] == "manifest":
+        extra = args[5:]
+        reuse_binver = False
+        bin_zip = ""
+        i = 0
+        while i < len(extra):
+            if extra[i] == "reuse-binver":
+                reuse_binver = True
+                i += 1
+            elif extra[i] == "--bin-zip" and i + 1 < len(extra):
+                bin_zip = extra[i + 1]
+                i += 2
+            else:
+                i += 1
         cmd_manifest(args[1], args[2], args[3], args[4],
-                     reuse_binver=len(args) >= 6 and args[5] == "reuse-binver")
+                     reuse_binver=reuse_binver, bin_zip=bin_zip)
         return
     print("usage:")
     print("  make_manifest.py binver   <app_dir>")
     print("  make_manifest.py keygen   <private_key.pem>")
-    print("  make_manifest.py manifest <app_dir> <dist_dir> <update_zip> <full_zip> [reuse-binver]")
+    print("  make_manifest.py manifest <app_dir> <dist_dir> <update_zip> <full_zip> [reuse-binver] [--bin-zip <bin_zip>]")
     sys.exit(2)
 
 

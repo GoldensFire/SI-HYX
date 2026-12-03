@@ -256,6 +256,24 @@ class VideoCanvas(_api._PaintedVideoCanvas):
                 b.setMask(_api._round_mask(b.size(), 6.0))
                 b.setProperty("_mask_size", b.size())
 
+    def setCursor(self, cursor):
+        super().setCursor(cursor)
+        qwin = getattr(self, "_qwin", None)
+        if qwin is not None:
+            try:
+                qwin.setCursor(cursor)
+            except RuntimeError:
+                pass
+
+    def unsetCursor(self):
+        super().unsetCursor()
+        qwin = getattr(self, "_qwin", None)
+        if qwin is not None:
+            try:
+                qwin.unsetCursor()
+            except RuntimeError:
+                pass
+
     # ── Наличие и размер кадра ───────────────────────────────────────────────
     def _has_frame(self):
         if self._px_size.width() > 0 and self._px_size.height() > 0:

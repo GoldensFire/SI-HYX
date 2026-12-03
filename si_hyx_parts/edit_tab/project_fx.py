@@ -81,6 +81,8 @@ class EditTabProjectFxMixin:
             view.setAcceptDrops(True)
             view.installEventFilter(self)
             self._frame_connect(view)
+            view.cropApplied.connect(lambda v=view: self._on_crop_applied(v))
+            view.cropCancelled.connect(self._on_crop_cancelled)
             view.hide()
             self.video_container.layout().addWidget(view, 1)
             self._fx_view = view
@@ -99,6 +101,10 @@ class EditTabProjectFxMixin:
         self._fx_show_still(self.project_timeline.playhead)
         self._fx_schedule_fill()
         self._fs_btn_sync()
+        self._crop_btn_sync()
+        b = getattr(self, "btn_crop_frame", None)
+        if b is not None and b.isChecked():
+            self._toggle_frame_crop(True)
 
     def _fx_leave(self):
         if not self._fx_mode:
@@ -114,6 +120,10 @@ class EditTabProjectFxMixin:
             self._fx_view.clear()
         self.video_widget.show()
         self._fs_btn_sync()
+        self._crop_btn_sync()
+        b = getattr(self, "btn_crop_frame", None)
+        if b is not None and b.isChecked():
+            self._toggle_frame_crop(True)
         if not self.project.is_empty():
             self._project_seek(self.project_timeline.playhead)
 

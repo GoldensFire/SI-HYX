@@ -78,9 +78,9 @@ from edit_tab_widgets import (
     WaveformWidget
 )
 from edit_tab_dialogs import (
-    ClipPropsDialog, ProjectSettingsDialog, SubtitleCreatorDialog, TextPropsDialog,
-    _ExportSettingsDialog,
-    _PixelizeDialog, _TrackAttachDialog, _VideoMaskDialog
+    ClipPropsDialog, ProjectSettingsDialog, ShapeDialog, SubtitleCreatorDialog,
+    TextPropsDialog, _ExportSettingsDialog,
+    _PixelizeDialog, _TrackAttachDialog, _VideoMaskDialog, shape_layout
 )
 from edit_tab_frames import (AudioScrubber, FrameGrid, FramePrefetcher,
                              probe_frame_size)
@@ -92,7 +92,7 @@ from edit_tab_overlay import (
     qimage_to_bgra, render_overlays
 )
 from PyQt6.QtCore import (QUrl)
-from PyQt6.QtGui import (QImage, QPainter, QPixmap, QShortcut)
+from PyQt6.QtGui import (QColor, QImage, QPainter, QPixmap, QShortcut)
 from PyQt6.QtWidgets import (QInputDialog, QScrollBar, QSizePolicy, QStyle,
                              QToolTip)
 

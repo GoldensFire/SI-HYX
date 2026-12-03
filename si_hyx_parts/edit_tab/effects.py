@@ -3,6 +3,7 @@
 # See LICENSE and the public module for attribution and API.
 """Монтаж: кадрирование, пикселизация, накладки, удаление объекта и трекинг."""
 import hdr_tonemap
+import montage_project as _mp
 
 import edit_tab as _api
 
@@ -43,19 +44,53 @@ class EditTabEffectsMixin:
         except Exception:
             pass
 
-    def _toggle_frame_crop(self, on):
-        """Вкл/выкл режим правки рамки кадрирования на холсте (как в «Редактировании
-        фото»): появляется рамка с ручками и кнопки «Применить/Отмена»."""
+    def _crop_view(self):
+        """Текущий активный экран просмотра (FxPreviewView в FX-режиме или
+        холст плеера)."""
+        if getattr(self, "_fx_mode", False) and getattr(self, "_fx_view", None) is not None:
+            return self._fx_view
         vw = getattr(self, "video_widget", None)
-        if isinstance(vw, _api.VideoCanvas):
-            vw.set_crop_mode(bool(on))
+        return vw if isinstance(vw, _api.VideoCanvas) else None
+
+    def _crop_available(self):
+        """Есть что кадрировать: видео/картинка в плеере или видео в проекте
+        (в просмотре с эффектами файл в плеер не загружается)."""
+        if getattr(self, "_entrance_running", False):
+            return False
+        if getattr(self, "_audio_only_mode", False):
+            return False
+        has_video = (getattr(self, "video_stream_index", None) is not None
+                     and getattr(self, "duration", 0) > 0.1)
+        is_image = bool(getattr(self, "is_still_image", False))
+        p = getattr(self, "project", None)
+        proj_video = p is not None and p.has_video()
+        return has_video or is_image or proj_video
+
+    def _crop_btn_sync(self):
+        """Кнопка кадрирования — по _crop_available."""
+        b = getattr(self, "btn_crop_frame", None)
+        if b is None:
+            return
+        on = self._crop_available()
+        b.setEnabled(on)
+        if not on and b.isChecked():
+            b.setChecked(False)
+
+    def _toggle_frame_crop(self, on):
+        """Вкл/выкл режим правки рамки кадрирования на активном экране
+        просмотра (холст плеера или FxPreviewView): появляется рамка с ручками
+        и кнопки «Применить/Отмена»."""
+        on = bool(on)
+        active = self._crop_view()
+        for v in (getattr(self, "video_widget", None), getattr(self, "_fx_view", None)):
+            if v is not None and hasattr(v, "set_crop_mode"):
+                v.set_crop_mode(on if v is active else False)
         if on:
             try:
                 if self.main is not None and hasattr(self.main, "log"):
                     self.main.log("Кадрирование видео: правьте рамку ручками "
                                   "(углы/стороны), затем «Применить» (Enter) или "
-                                  "«Отмена» (Esc). Применится при «Экспорт» "
-                                  "(перекодирование).")
+                                  "«Отмена» (Esc).")
             except Exception:
                 pass
 
@@ -192,12 +227,82 @@ class EditTabEffectsMixin:
         return EFFECT_LABELS.get(getattr(self, "_pixelize_effect", "pixelize"),
                                  "Пикселизация")
 
-    def _on_crop_applied(self):
-        """Холст: нажата «Применить» — снимаем чек с кнопки (режим правки закрыт),
-        рамка остаётся «вооружённой» для «Экспорт»."""
+    def _project_apply_crop(self, x0, y0, x1, y1):
+        """Применить кадрирование [x0..x1] × [y0..y1] (доли кадра проекта) к
+        проекту: сжимает кадр проекта, режет клипы основной дорожки через
+        Clip.crop и пересчитывает наложения и тексты. Отменить — Ctrl+Z."""
+        p = self.project
+        W, H, _fps = p.output_format()
+        cw_frac, ch_frac = max(0.02, x1 - x0), max(0.02, y1 - y0)
+        W2 = max(16, int(round(W * cw_frac / 2.0)) * 2)
+        H2 = max(16, int(round(H * ch_frac / 2.0)) * 2)
+        self._project_snapshot()
+        main = p.main_track
+        for c in p.clips:
+            if not c.has_video:
+                continue
+            if c.track == main:
+                r = self._frame_clip_rect(c)
+                ix0, iy0 = max(x0, r.left()), max(y0, r.top())
+                ix1, iy1 = min(x1, r.right()), min(y1, r.bottom())
+                if (r.width() > 1e-6 and r.height() > 1e-6
+                        and ix1 - ix0 >= 0.01 and iy1 - iy0 >= 0.01):
+                    ux0 = max(0.0, min(1.0, (ix0 - r.left()) / r.width()))
+                    uy0 = max(0.0, min(1.0, (iy0 - r.top()) / r.height()))
+                    ux1 = max(0.0, min(1.0, (ix1 - r.left()) / r.width()))
+                    uy1 = max(0.0, min(1.0, (iy1 - r.top()) / r.height()))
+                    bx0, by0, bx1, by1 = c.crop if c.crop else (0.0, 0.0, 1.0, 1.0)
+                    bw, bh = bx1 - bx0, by1 - by0
+                    c.crop = _mp.sanitize_crop([
+                        bx0 + ux0 * bw, by0 + uy0 * bh,
+                        bx0 + ux1 * bw, by0 + uy1 * bh,
+                    ])
+                    if (abs(ix0 - x0) < 1e-3 and abs(iy0 - y0) < 1e-3
+                            and abs(ix1 - x1) < 1e-3 and abs(iy1 - y1) < 1e-3):
+                        c.pos_x, c.pos_y, c.scale = 0.5, 0.5, 1.0
+                    else:
+                        c.pos_x = round(((ix0 + ix1) / 2.0 - x0) / cw_frac, 6)
+                        c.pos_y = round(((iy0 + iy1) / 2.0 - y0) / ch_frac, 6)
+                        c.scale = 1.0
+                        if not c.fit and p.settings.fit != "fit":
+                            c.fit = "fit"
+            else:
+                c.pos_x = round((c.pos_x - x0) / cw_frac, 6)
+                c.pos_y = round((c.pos_y - y0) / ch_frac, 6)
+                if c.box:
+                    c.box = _mp.sanitize_box([c.box[0] / cw_frac, c.box[1] / ch_frac])
+                else:
+                    c.scale = max(_mp.MIN_SCALE,
+                                  min(_mp.MAX_SCALE, round(c.scale / max(cw_frac, ch_frac), 6)))
+        for t in p.texts:
+            if t.pos_x is not None and t.pos_y is not None:
+                t.pos_x = round((t.pos_x - x0) / cw_frac, 6)
+                t.pos_y = round((t.pos_y - y0) / ch_frac, 6)
+        p.settings.width = W2
+        p.settings.height = H2
+        self._project_changed()
+        self._proj_status(f"кадрирование применено ({W2}×{H2}) — отменить: Ctrl+Z")
+
+    def _on_crop_applied(self, view=None):
+        """Холст: нажата «Применить» — снимаем чек с кнопки и применяем
+        кадрирование к проекту (если открыт проект с видео) либо оставляем
+        рамку «вооружённой» для «Экспорт»."""
         b = getattr(self, "btn_crop_frame", None)
         if b is not None and b.isChecked():
             b.blockSignals(True); b.setChecked(False); b.blockSignals(False)
+        src_view = view if view is not None else self._crop_view()
+        p = getattr(self, "project", None)
+        if p is not None and not p.is_empty() and p.has_video():
+            n = src_view.crop_norm() if (src_view is not None and hasattr(src_view, "crop_norm")) else None
+            for v in (getattr(self, "video_widget", None), getattr(self, "_fx_view", None)):
+                if v is not None and hasattr(v, "clear_crop"):
+                    v.clear_crop()
+            if n is not None:
+                x0, y0 = max(0.0, min(1.0, n.left())), max(0.0, min(1.0, n.top()))
+                x1, y1 = max(0.0, min(1.0, n.right())), max(0.0, min(1.0, n.bottom()))
+                if x1 - x0 >= 0.02 and y1 - y0 >= 0.02:
+                    self._project_apply_crop(x0, y0, x1, y1)
+            return
         armed = self._video_crop_filter() is not None
         try:
             if self.main is not None and hasattr(self.main, "log"):
@@ -211,6 +316,9 @@ class EditTabEffectsMixin:
         b = getattr(self, "btn_crop_frame", None)
         if b is not None and b.isChecked():
             b.blockSignals(True); b.setChecked(False); b.blockSignals(False)
+        for v in (getattr(self, "video_widget", None), getattr(self, "_fx_view", None)):
+            if v is not None and hasattr(v, "set_crop_mode"):
+                v.set_crop_mode(False)
 
     def _video_crop_filter(self):
         """ffmpeg-фильтр crop=… по рамке кадрирования на холсте, либо None, если

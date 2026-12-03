@@ -111,7 +111,17 @@ class InpaintTab(_api.QWidget):
 
         self.btn_open = _api._icon_btn("Открыть изображение", 'fa5s.folder-open')
         self.btn_open.clicked.connect(self._open)
-        left.addWidget(self.btn_open)
+        self.btn_paste = _api._icon_btn("", 'fa5s.paste', size=16)
+        self.btn_paste.setFixedWidth(36)
+        self.btn_paste.setFocusPolicy(_api.Qt.FocusPolicy.NoFocus)
+        self.btn_paste.setToolTip(
+            "Вставить изображение из буфера обмена (Ctrl+V). "
+            "Если на холсте уже есть фото — добавит поверх как слой.")
+        self.btn_paste.clicked.connect(self.paste_from_clipboard)
+        row_open = _api.QHBoxLayout(); row_open.setSpacing(6)
+        row_open.addWidget(self.btn_open, 1)
+        row_open.addWidget(self.btn_paste, 0)
+        left.addLayout(row_open)
 
         # ── Инструменты ──────────────────────────────────────────────────────
         grp_tools = _api.QGroupBox("Инструменты")
@@ -370,6 +380,9 @@ class InpaintTab(_api.QWidget):
         self._sc_redo2 = _api.QShortcut(_api.QKeySequence("Ctrl+Shift+Z"), self)
         self._sc_redo2.setContext(_api.Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._sc_redo2.activated.connect(lambda: self.canvas.redo())
+        self._sc_paste = _api.QShortcut(_api.QKeySequence("Ctrl+V"), self)
+        self._sc_paste.setContext(_api.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._sc_paste.activated.connect(self.paste_from_clipboard)
 
         self._refresh_enabled()
 
@@ -691,15 +704,16 @@ class InpaintTab(_api.QWidget):
 
     _VK_Z = 0x5A
     _VK_Y = 0x59
+    _VK_V = 0x56
 
     def keyPressEvent(self, ev):
         mods = ev.modifiers()
-        # Резерв Ctrl+Z/Ctrl+Y для кириллической раскладки: физическая Z/Y там
-        # шлёт Qt-код кириллической буквы, и QShortcut("Ctrl+Z"/"Ctrl+Y") выше
-        # (см. self._sc_undo/_sc_redo) на ней молча не срабатывает (та же
-        # природа бага, что и с WASD — см. _pan_dir_from_event). Событие сюда
-        # доходит, только если QShortcut его не поймал — для латиницы там уже
-        # сработало, тут лишь докрывается случай перевода раскладкой.
+        # Резерв Ctrl+Z/Ctrl+Y/Ctrl+V для кириллической раскладки: физическая
+        # Z/Y/V там шлёт Qt-код кириллической буквы, и QShortcut выше
+        # на ней молча не срабатывает (та же природа бага, что и с WASD — см.
+        # _pan_dir_from_event). Событие сюда доходит, только если QShortcut его
+        # не поймал — для латиницы там уже сработало, тут лишь докрывается
+        # случай перевода раскладкой.
         if mods & _api.Qt.KeyboardModifier.ControlModifier:
             try:
                 vk = ev.nativeVirtualKey()
@@ -712,6 +726,10 @@ class InpaintTab(_api.QWidget):
                 return
             if vk == self._VK_Y:
                 self.canvas.redo()
+                ev.accept()
+                return
+            if vk == self._VK_V:
+                self.paste_from_clipboard()
                 ev.accept()
                 return
         # Резерв: WASD/стрелки панорамируют, даже если фокус не на холсте (клавиши
@@ -753,6 +771,8 @@ class InpaintTab(_api.QWidget):
         exporting = self._export_worker is not None and self._export_worker.isRunning()
         self.btn_save.setEnabled(has and not busy and not exporting)
         self.btn_open.setEnabled(not busy)
+        if hasattr(self, "btn_paste"):
+            self.btn_paste.setEnabled(not busy)
         self.btn_outdir.setEnabled(not busy)
         # «Ластик» стирает ТОЛЬКО ещё не вжатые мазки «Кисти» (см. _paint_image_to) —
         # пока их нет, стирать нечего, кнопка неактивна.
@@ -787,38 +807,89 @@ class InpaintTab(_api.QWidget):
         self._src_path = None
         self._refresh_enabled()
 
+    _IMG_EXTS = {'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tiff', '.tif',
+                 '.avif', '.heic', '.heif'}
+
+    def _apply_loaded_array(self, arr, label: str, src_path=None):
+        """Открывает массив BGR/BGRA на пустом холсте или кладёт поверх как
+        плавающий слой (если на холсте уже есть картинка)."""
+        if self.canvas.has_image():
+            self.canvas.add_overlay_image(arr)
+            self._set_status(
+                f"Поверх — {label}. "
+                "Перетащите на нужное место; Enter или клик вне — вжать.")
+        else:
+            if arr.ndim == 3 and arr.shape[2] == 4:
+                self.canvas.set_image_bgr(arr[:, :, :3])
+                self.canvas.apply_cutout(arr[:, :, 3])
+            else:
+                self.canvas.set_image_bgr(arr)
+            self._src_path = src_path
+            self._set_status(f"Загружено: {label}. "
+                             "Закрасьте объект кистью и нажмите «Удалить объект».")
+            self._kick_warmup()
+        self._refresh_enabled()
+
     def _load(self, path):
         try:
-            if self.canvas.has_image():
-                # Overlay-режим: загружаем с сохранением альфа-канала (PNG-прозрачность).
-                arr = _api._load_image_alpha(path)
-                self.canvas.add_overlay_image(arr)
-                self._set_status(
-                    f"Поверх — {_api.os.path.basename(path)}. "
-                    "Перетащите на нужное место; Enter или клик вне — вжать.")
-            else:
-                # Сохраняем альфа-канал при первом открытии — иначе прозрачность
-                # PNG/WEBP/AVIF терялась бы уже на этом шаге (cv2.IMREAD_COLOR
-                # альфу отбрасывает), а «Удалить фон» потом рисовал бы поверх
-                # чужого фона, оставшегося от исходника.
-                arr = _api._load_image_alpha(path)
-                if arr.ndim == 3 and arr.shape[2] == 4:
-                    self.canvas.set_image_bgr(arr[:, :, :3])
-                    self.canvas.apply_cutout(arr[:, :, 3])
-                else:
-                    self.canvas.set_image_bgr(arr)
-                self._src_path = path
-                self._set_status(f"Загружено: {_api.os.path.basename(path)}. "
-                                 "Закрасьте объект кистью и нажмите «Удалить объект».")
-                self._kick_warmup()
-            self._refresh_enabled()
+            # Сохраняем альфа-канал и при первом открытии, и в overlay-режиме —
+            # иначе прозрачность PNG/WEBP/AVIF терялась бы.
+            arr = _api._load_image_alpha(path)
+            self._apply_loaded_array(arr, _api.os.path.basename(path), src_path=path)
         except Exception as exc:
             _api.msgbox_warning(self, "Ошибка", f"Не удалось открыть изображение:\n{exc}")
 
+    def paste_from_clipboard(self) -> bool:
+        """Вставляет картинку из буфера обмена (Ctrl+V или кнопка у «Открыть»):
+        поддерживает и скопированные файлы из Проводника, и растр/скриншоты/PNG
+        с прозрачностью. На пустой холст — как основную картинку, на занятый —
+        как плавающий слой поверх."""
+        busy = ((self._worker is not None and self._worker.isRunning())
+                or (self._bg_worker is not None and self._bg_worker.isRunning()))
+        if busy:
+            return False
+        try:
+            cb = _api.QApplication.clipboard()
+            mime = cb.mimeData() if cb is not None else None
+            # 1) Скопированные файлы (например, Ctrl+C в Проводнике) — открываем
+            #    исходный файл целиком, сохраняя _src_path и формат.
+            if mime is not None and mime.hasUrls():
+                paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+                imgs = [p for p in paths
+                        if p and _api.os.path.isfile(p)
+                        and _api.os.path.splitext(p)[1].lower() in self._IMG_EXTS]
+                if imgs:
+                    self._load(imgs[0])
+                    return True
+            # 2) PNG в MIME (браузеры/редакторы): читаем сырые байты, чтобы не
+            #    потерять прозрачность (Windows DIB через cb.image() её часто роняет).
+            arr = None
+            if mime is not None:
+                for fmt in ("image/png", "PNG"):
+                    if mime.hasFormat(fmt):
+                        raw = bytes(mime.data(fmt))
+                        if raw:
+                            arr = _api._load_image_alpha_bytes(raw)
+                            if arr is not None:
+                                break
+            # 3) Обычная картинка из буфера (скриншоты, копирование из программ).
+            if arr is None and cb is not None:
+                qimg = cb.image()
+                if qimg is not None and not qimg.isNull():
+                    arr = _api.qimage_to_np_alpha(qimg)
+            if arr is not None:
+                self._apply_loaded_array(arr, "из буфера обмена", src_path=None)
+                return True
+        except Exception as exc:
+            _api.msgbox_warning(self, "Ошибка",
+                                f"Не удалось вставить изображение из буфера:\n{exc}")
+            return False
+        self._show_toast("В буфере обмена нет изображения",
+                         bg="rgba(249,226,175,0.94)")
+        return False
+
     def add_paths(self, paths):
-        imgs = [p for p in paths if _api.os.path.splitext(p)[1].lower() in
-                {'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tiff', '.tif',
-                 '.avif', '.heic', '.heif'}]
+        imgs = [p for p in paths if _api.os.path.splitext(p)[1].lower() in self._IMG_EXTS]
         if imgs:
             self._load(imgs[0])
 

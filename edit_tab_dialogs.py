@@ -32,9 +32,9 @@ from PyQt6.QtCore import (QEvent, QRect, QSize, QTimer)
 from PyQt6.QtGui import (QAction, QCursor, QDrag, QShortcut, QTextOption)
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QButtonGroup, QColorDialog,
-    QDialogButtonBox, QDoubleSpinBox, QFontComboBox, QFormLayout, QGridLayout, QGroupBox,
+    QDialogButtonBox, QDoubleSpinBox, QFontComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QInputDialog, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit,
-    QRadioButton, QScrollBar, QSizePolicy, QTabWidget, QToolButton
+    QRadioButton, QScrollArea, QScrollBar, QSizePolicy, QTabWidget, QToolButton
 )
 
 from si_hyx_parts.edit_tab_dialogs.video_mask_dialog import _VideoMaskDialog
@@ -46,3 +46,5 @@ from si_hyx_parts.edit_tab_dialogs.pixelize_dialog import _PixelizeDialog
 from si_hyx_parts.edit_tab_dialogs.export_settings_dialog import _ExportSettingsDialog
 from si_hyx_parts.edit_tab_dialogs.project_props_dialog import (
     ClipPropsDialog, EffectsEditor, ProjectSettingsDialog, TextPropsDialog)
+from si_hyx_parts.edit_tab_dialogs.shape_dialog import (
+    ShapeDialog, shape_layout)

@@ -20,10 +20,10 @@ import os
 import random
 import time
 from config import (
-    Image, QByteArray, QCheckBox, QColor, QComboBox, QCursor, QEvent,
-    QFileDialog, QFont, QFontMetrics, QFrame, QGroupBox, QHBoxLayout,
+    Image, QApplication, QByteArray, QCheckBox, QColor, QComboBox, QCursor,
+    QEvent, QFileDialog, QFont, QFontMetrics, QFrame, QGroupBox, QHBoxLayout,
     QInputDialog, QKeySequence, QLabel, QPainter, QPen, QPixmap, QPoint,
-    QPointF, QProgressBar, QPushButton, QRectF, QScrollArea, QShortcut,
+    QPointF, QProgressBar, QPushButton, QRect, QRectF, QScrollArea, QShortcut,
     QSize, QSpinBox, QThread, QTimer, QToolButton, QVBoxLayout, QWidget,
     Qt, QtGuiImage, get_icon, pyqtSignal, qta, status_html
 )
@@ -70,8 +70,10 @@ except Exception:                 # pragma: no cover
 from si_hyx_parts.photo_tab.image_convert import (
     np_bgr_to_qimage,
     qimage_to_np_bgr,
+    qimage_to_np_alpha,
     np_bgra_to_qimage,
     _load_image_alpha,
+    _load_image_alpha_bytes,
 )
 
 

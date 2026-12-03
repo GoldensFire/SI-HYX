@@ -358,8 +358,19 @@ class EditTabProjectFrameMixin:
         else:
             c.scale = max(_mp.MIN_SCALE, min(_mp.MAX_SCALE, c.scale * ratio))
         lo, hi = _POS_RANGE
-        c.pos_x = round(max(lo, min(hi, c.pos_x + new_p.center().x() - old_p.center().x())), 6)
-        c.pos_y = round(max(lo, min(hi, c.pos_y + new_p.center().y() - old_p.center().y())), 6)
+        old_px, old_py = c.pos_x, c.pos_y
+        dx = new_p.center().x() - old_p.center().x()
+        dy = new_p.center().y() - old_p.center().y()
+        c.pos_x = round(max(lo, min(hi, c.pos_x + dx)), 6)
+        c.pos_y = round(max(lo, min(hi, c.pos_y + dy)), 6)
+        # Надпись на фигуре едет следом за фигурой, если стояла ровно в её центре.
+        if c.track != self.project.main_track and c.is_image and c.box:
+            for t in self.project.texts:
+                if (t.pos_x is not None and t.pos_y is not None
+                        and abs(t.pos_x - old_px) < 0.02 and abs(t.pos_y - old_py) < 0.02
+                        and abs(t.start - c.start) < 0.05 and abs(t.end - c.end) < 0.05):
+                    t.pos_x = round(max(0.0, min(1.0, t.pos_x + (c.pos_x - old_px))), 6)
+                    t.pos_y = round(max(0.0, min(1.0, t.pos_y + (c.pos_y - old_py))), 6)
         if abs(c.scale - 1.0) < 0.005 and abs(c.pos_x - 0.5) < 0.002 and abs(c.pos_y - 0.5) < 0.002:
             # Почти на месте во весь кадр — ровно как в исходнике.
             c.scale, c.pos_x, c.pos_y = 1.0, 0.5, 0.5

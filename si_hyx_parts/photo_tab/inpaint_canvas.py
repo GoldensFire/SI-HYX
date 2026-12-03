@@ -62,6 +62,7 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         self._alpha = None
         self._base_pix = None           # QPixmap кэш изображения для отрисовки
         self._overlay_btns_state = None  # memo-ключ _sync_overlay_buttons (см. там)
+        self._sb_state = None            # memo-ключ _sync_scrollbars (см. там)
         self._scale = 1.0
         self._off = _api.QPointF(0, 0)
         self._user_zoomed = False
@@ -113,6 +114,12 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         # по identity безопасно.
         self._bgr_snap_src = None
         self._bgr_snap_enc = None
+        self._alpha_snap_src = None
+        self._alpha_snap_enc = None
+        self._ov_snap_key = None
+        self._ov_snap_enc = None
+        self._pl_snap_key = None
+        self._pl_snap_enc = None
         # Незакреплённый («плавающий») объект — фигура или текст, который только
         # что положили: его можно ПЕРЕТАСКИВАТЬ (как в Photoshop), пока не вжали в
         # картинку. Вжигается при клике вне него / смене инструмента / Enter / сейве.
@@ -324,7 +331,18 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         self.update()
 
     def _sync_scrollbars(self):
-        """Показывает/прячет и настраивает скроллбары под текущий зум/смещение."""
+        """Показывает/прячет и настраивает скроллбары под текущий зум/смещение.
+        Мемоизировано: вызывается из paintEvent на каждый репейнт, и без
+        изменения зума/смещения/размера перестраивать скроллбары не нужно."""
+        if self.img_bgr is None:
+            state = (False,)
+        else:
+            ih, iw = self.img_bgr.shape[:2]
+            state = (True, iw, ih, self.width(), self.height(),
+                     round(self._scale, 6), round(self._off.x(), 2), round(self._off.y(), 2))
+        if state == self._sb_state:
+            return
+        self._sb_state = state
         if self.img_bgr is None:
             self._hbar.setVisible(False)
             self._vbar.setVisible(False)
@@ -596,7 +614,32 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         self._paint_to(ipt)
         self.update()
 
+    def _brush_cursor_rect(self, wpt):
+        """Экранный QRect вокруг кольца-курсора кисти/ластика (для точечного
+        перерисовывания вместо полного self.update() на каждое движение мыши)."""
+        if wpt is None:
+            return _api.QRect()
+        r = int(self._brush / 2.0) + 6
+        cx, cy = int(round(wpt.x())), int(round(wpt.y()))
+        return _api.QRect(cx - r, cy - r, 2 * r + 1, 2 * r + 1)
+
+    def _stroke_dirty_rect(self, prev_w, cur_w, prev_img, cur_img):
+        """Объединённый QRect в координатах виджета, задетый сегментом штриха
+        и перемещением кольца-курсора."""
+        dirty = self._brush_cursor_rect(prev_w).united(self._brush_cursor_rect(cur_w))
+        if prev_img is not None and cur_img is not None:
+            p0 = self._i2w(prev_img)
+            p1 = self._i2w(cur_img)
+            pad = int(self._brush / 2.0) + 8
+            x0 = int(min(p0.x(), p1.x())) - pad
+            y0 = int(min(p0.y(), p1.y())) - pad
+            x1 = int(max(p0.x(), p1.x())) + pad
+            y1 = int(max(p0.y(), p1.y())) + pad
+            dirty = dirty.united(_api.QRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+        return dirty.intersected(self.rect())
+
     def mouseMoveEvent(self, ev):
+        prev_w = self._mouse_w
         self._mouse_w = ev.position()
         if self._panning and self._pan_start is not None:
             d = ev.position() - self._pan_start
@@ -652,8 +695,12 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         if not self._painting:
             self._set_alt(bool(ev.modifiers() & _api.Qt.KeyboardModifier.AltModifier))
         if self._painting:
-            self._paint_to(self._w2i(ev.position()))
-            self.update()
+            ipt = self._w2i(ev.position())
+            prev_img = self._last_img_pt
+            self._paint_to(ipt)
+            dirty = self._stroke_dirty_rect(prev_w, self._mouse_w, prev_img, ipt)
+            if not dirty.isEmpty():
+                self.update(dirty)
             return
         if self._tool == self.TOOL_CROP:
             if self._crop_drag and (ev.buttons() & _api.Qt.MouseButton.LeftButton):
@@ -663,6 +710,14 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
                 # Подсказка курсором: над какой ручкой находимся.
                 self.setCursor(self._crop_cursor(
                     self._crop_handle_at(ev.position())))
+            self.update()
+            return
+        if self._tool in (self.TOOL_BRUSH, self.TOOL_MASK, self.TOOL_ERASE, self.TOOL_BLUR):
+            dirty = self._brush_cursor_rect(prev_w).united(
+                self._brush_cursor_rect(self._mouse_w)).intersected(self.rect())
+            if not dirty.isEmpty():
+                self.update(dirty)
+            return
         self.update()
 
     def mouseDoubleClickEvent(self, ev):
@@ -826,8 +881,8 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
             painter.setPen(_api.QColor("#585b70"))
             f = painter.font(); f.setPointSize(11); painter.setFont(f)
             painter.drawText(self.rect(), _api.Qt.AlignmentFlag.AlignCenter,
-                             "Откройте изображение для удаления объектов\n"
-                             "(кнопка «Открыть» сверху или перетащите файл)")
+                             "Откройте изображение для редактирования\n"
+                             "(«Открыть», перетащите файл или Ctrl+V из буфера)")
             return
         painter.setRenderHint(_api.QPainter.RenderHint.SmoothPixmapTransform, True)
         ih, iw = self.img_bgr.shape[:2]
@@ -835,9 +890,10 @@ class InpaintCanvas(InpaintCanvasEditingMixin, InpaintCanvasObjectsMixin, _api.Q
         src = _api.QRectF(0, 0, iw, ih)
         painter.drawPixmap(target, self._base_pix, src)
         # Слой краски «Кисти» поверх фото (ещё не вжатый — чтобы Ластик мог стирать).
-        if self._paint_layer is not None:
+        if self._paint_layer is not None and self._has_paint:
             painter.drawImage(target, self._paint_layer, src)
-        painter.drawImage(target, self._overlay, src)
+        if self._overlay is not None and self._has_strokes:
+            painter.drawImage(target, self._overlay, src)
 
         # Рамка кадрирования (стиль Paint/Photoshop): затемняем всё ВНЕ рамки,
         # рисуем границу, сетку третей и квадратные ручки на углах/серединах сторон.

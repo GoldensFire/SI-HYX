@@ -934,6 +934,17 @@ class YtdlpWorker(_api.QThread):
         if "Sign in to confirm" in err_msg or "not a bot" in err_msg:
             self.log_sig.emit("СОВЕТ: YouTube требует «не бот» — куки без данных входа.")
             self.log_sig.emit("  Экспортируйте куки залогиненного YouTube (нужны LOGIN_INFO, __Secure-1PSID, SID, SAPISID).")
+        elif ("[youtube]" in low and (
+                "n challenge solving failed" in low
+                or "signature solving failed" in low
+                or "[jsc]" in low
+                or "the page needs to be reloaded" in low)):
+            self.log_sig.emit(
+                "СОВЕТ (YouTube): устаревший yt-dlp не смог решить JS-challenge "
+                "нового плеера YouTube.")
+            self.log_sig.emit(
+                "  Нажмите «Обновить yt-dlp» в настройках программы (или обновите "
+                "bin/yt-dlp.exe командой `yt-dlp --update-to nightly`).")
         if ("[vk]" in low or "vkvideo" in low) and (
                 "registered users" in low or "login required" in low):
             self.log_sig.emit(

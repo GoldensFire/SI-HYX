@@ -135,7 +135,43 @@ def _acquire_single_instance_mutex():
         return None, False
 
 
+def _notify_already_running():
+    """Показывает сообщение, когда мьютекс занят, а IPC-сервер первого
+    экземпляра не ответил (экземпляр завис, в песочнице антивируса или
+    слишком долго стартует)."""
+    title = _api.APP_NAME
+    text = (
+        f"{_api.APP_NAME} уже запущен или завис.\n\n"
+        f"Если окно программы не открывается, завершите процесс "
+        f"{_api.APP_NAME}.exe в Диспетчере задач и запустите программу снова."
+    )
+    if _api.IS_WIN:
+        try:
+            import ctypes
+            MB_OK = 0x0
+            MB_ICONWARNING = 0x30
+            MB_TOPMOST = 0x40000
+            ctypes.windll.user32.MessageBoxW(
+                None, text, title, MB_OK | MB_ICONWARNING | MB_TOPMOST
+            )
+            return
+        except Exception:
+            pass
+    try:
+        if _api.sys.stderr is not None:
+            _api.sys.stderr.write(text + "\n")
+    except Exception:
+        pass
+
+
 def main():
+    # Режим нативного апдейтера: `SI-HYX.exe --apply-update <job.json>`.
+    # Запускается ДО single-instance мьютекса и без главного окна.
+    argv = list(_api.sys.argv[1:])
+    if len(argv) >= 2 and argv[0] == "--apply-update":
+        from si_hyx_parts.main.self_updater import run_apply_update_cli
+        _api.sys.exit(run_apply_update_cli(argv[1]))
+
     # AppUserModelID задаём до QApplication и первого окна. Проверено запуском:
     # БЕЗ него панель задач группирует окно под python.exe и рисует иконку
     # питона; С ним, но без свойств окна из _set_taskbar_identity, — пустую
@@ -160,7 +196,8 @@ def main():
     mutex_handle, already_exists = _acquire_single_instance_mutex()
     if already_exists:
         # Первый экземпляр уже стартует, но мог ещё не открыть IPC-сокет.
-        _send_to_running_instance(cli_files, attempts=10, delay=0.15)
+        if not _send_to_running_instance(cli_files, attempts=10, delay=0.15):
+            _notify_already_running()
         return
     _api._instance_mutex_handle = mutex_handle
 

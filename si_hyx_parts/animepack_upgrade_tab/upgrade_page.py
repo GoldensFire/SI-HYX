@@ -820,11 +820,13 @@ class _UpgradePage(_api.QWidget):
         self.btn_start.setIconSize(_api.QSize(16, 16))
         self.btn_start.setObjectName("b_primary")
         self.btn_start.clicked.connect(self.start)
-        self.btn_stop = _api.QPushButton("Стоп")
+        self.btn_stop = _api.QPushButton("Стоп и сохранить")
         self.btn_stop.setIcon(_api.get_icon('fa5s.stop'))
         self.btn_stop.setEnabled(False)
-        self.btn_stop.setToolTip("Остановить апгрейд (готовый файл не пишется, "
-                                 "исходный пак не тронут).")
+        self.btn_stop.setToolTip(
+            "Приостановить апгрейд и сохранить уже готовые изменения в новый "
+            ".siq (исходный пак не тронут). Если изменений ещё нет — файл не "
+            "пишется.")
         self.btn_stop.clicked.connect(self.stop)
         self.btn_open = _api.QPushButton("Открыть папку")
         self.btn_open.setIcon(_api.get_icon('fa5s.folder-open'))
@@ -1204,8 +1206,8 @@ class _UpgradePage(_api.QWidget):
 
     def stop(self):
         if self._task is not None:
-            self._task.stop()
-            self._progress(0, "Останавливаюсь…")
+            self._task.stop(save=True)
+            self._progress(0, "Останавливаюсь, сохраняю готовое…")
             self.btn_stop.setEnabled(False)
 
     def _progress(self, pct: int, text: str) -> None:
@@ -1221,7 +1223,10 @@ class _UpgradePage(_api.QWidget):
 
     def _on_progress(self, done: int, total: int, msg: str):
         total = max(1, total)
-        self._progress(int(done * 100 / total), msg or f"{done}/{total}")
+        pct = int(done * 100 / total)
+        if done < total:
+            pct = min(99, pct)
+        self._progress(pct, msg or f"{done}/{total}")
 
     def _finish_ui(self):
         self._task = None
@@ -1237,11 +1242,23 @@ class _UpgradePage(_api.QWidget):
     def _on_finished(self, result):
         self._finish_ui()
         self._fill_table(result)
-        if result.cancelled:
-            self._progress(0, "Остановлено")
-            self.log("Апгрейд остановлен, файл не записан — исходный пак цел.")
-            return
         spent = _api.fmt_elapsed(getattr(result, "elapsed", 0.0))
+        if result.cancelled:
+            if result.path:
+                self._last_pack = result.path
+                self.btn_open.setEnabled(True)
+                if self.main is not None and hasattr(self.main, "set_global_result"):
+                    self.main.set_global_result(result.path)
+                self._progress(100, f"Остановлено за {spent} · "
+                                    f"{_api.os.path.basename(result.path)}")
+                for line in _api.example_lines(result, limit=3):
+                    self.log(line)
+                self.log(f"Апгрейд приостановлен; уже готовое сохранено за "
+                         f"{spent}: {result.path}")
+            else:
+                self._progress(0, "Остановлено")
+                self.log("Апгрейд остановлен, файл не записан — исходный пак цел.")
+            return
         self._last_pack = result.path
         self.btn_open.setEnabled(bool(result.path))
         if self.main is not None and hasattr(self.main, "set_global_result"):
@@ -1343,7 +1360,7 @@ class _UpgradePage(_api.QWidget):
     # ── завершение работы страницы ────────────────────────────────────────
     def cleanup(self):
         if self._task is not None:
-            self._task.stop()
+            self._task.stop(save=False)
         self._task = None
 
 

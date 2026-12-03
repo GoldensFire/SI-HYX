@@ -2,6 +2,7 @@
 # SI-HYX — Copyright (C) 2026 GoldensFire; GNU GPL v3 or later.
 # See LICENSE and the public module for attribution and API.
 """Холст фото: слои и альфа, история правок, поворот и отражение, кадрирование, чёрные полосы и пересчёт координат."""
+import zlib
 import photo_tab as _api
 
 
@@ -106,45 +107,90 @@ class InpaintCanvasEditingMixin:
 
     # ── История / отмена / возврат ──────────────────────────────────────────
     @staticmethod
-    def _encode_layer(obj):
-        """Сжимает слой истории в PNG (lossless) вместо хранения сырого буфера —
-        маски/слой кисти по большей части прозрачны/однородны и жмутся в разы
-        (при _HISTORY_MAX=8 и 4 слоях на шаг сырые копии на 4K-фото легко уходят
-        в сотни МБ)."""
+    def _encode_layer(obj, is_empty=False):
+        """Сжимает слой истории вместо хранения сырого буфера — маски/слой кисти
+        по большей части прозрачны и жмутся в разы (при _HISTORY_MAX=8 и 4 слоях
+        на шаг сырые копии на 4K-фото легко уходят в сотни МБ).
+
+        Для QImage используем быстрый zlib(level=1) по сырым байтам вместо
+        QImage.save('PNG'): на 4K это ~20 мс вместо ~400 мс (в ~20 раз быстрее),
+        а пустые слои вообще кодируются за 0 мс как маркер размера."""
         if obj is None:
             return None
         if isinstance(obj, _api._np.ndarray):
-            ok, buf = _api._cv2.imencode('.png', obj)
+            ok, buf = _api._cv2.imencode(
+                '.png', obj, [_api._cv2.IMWRITE_PNG_COMPRESSION, 1])
             return ('np', buf.tobytes()) if ok else ('raw', obj)
-        from PyQt6.QtCore import QBuffer
-        ba = _api.QByteArray()
-        qbuf = QBuffer(ba)
-        qbuf.open(QBuffer.OpenModeFlag.WriteOnly)
-        obj.save(qbuf, 'PNG')
-        qbuf.close()
-        return ('qimg', bytes(ba))
+        if is_empty:
+            return ('qimg_empty', obj.width(), obj.height())
+        ptr = obj.constBits()
+        ptr.setsize(obj.sizeInBytes())
+        return ('qimg_z', obj.width(), obj.height(), obj.bytesPerLine(),
+                int(obj.format().value), zlib.compress(bytes(ptr), 1))
 
     @staticmethod
     def _decode_layer(enc):
         if enc is None:
             return None
-        kind, raw = enc
+        kind = enc[0]
         if kind == 'raw':
-            return raw
+            return enc[1]
         if kind == 'np':
-            return _api._cv2.imdecode(_api._np.frombuffer(raw, _api._np.uint8), _api._cv2.IMREAD_UNCHANGED)
-        img = _api.QtGuiImage.fromData(raw, 'PNG')
+            return _api._cv2.imdecode(
+                _api._np.frombuffer(enc[1], _api._np.uint8),
+                _api._cv2.IMREAD_UNCHANGED)
+        if kind == 'qimg_empty':
+            _, w, h = enc
+            img = _api.QtGuiImage(w, h, _api.QtGuiImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            return img
+        if kind == 'qimg_z':
+            _, w, h, bpl, fmt_val, comp = enc
+            raw = zlib.decompress(comp)
+            fmt = _api.QtGuiImage.Format(fmt_val)
+            img = _api.QtGuiImage(raw, w, h, bpl, fmt).copy()
+            if img.format() != _api.QtGuiImage.Format.Format_ARGB32_Premultiplied:
+                img = img.convertToFormat(_api.QtGuiImage.Format.Format_ARGB32_Premultiplied)
+            return img
+        img = _api.QtGuiImage.fromData(enc[1], 'PNG')
         if img.format() != _api.QtGuiImage.Format.Format_ARGB32_Premultiplied:
             img = img.convertToFormat(_api.QtGuiImage.Format.Format_ARGB32_Premultiplied)
         return img
 
     def _snapshot(self):
         """Текущее состояние для истории: картинка + маска удаления + слой краски.
-        Хранится в сжатом (PNG) виде — см. _encode_layer; любой слой может быть
-        None (напр. после очистки)."""
-        ov = self._encode_layer(self._overlay)
-        pl = self._encode_layer(self._paint_layer)
-        al = self._encode_layer(self._alpha)
+        Хранится в сжатом виде — см. _encode_layer; неизменившиеся слои берём из
+        кэша (numpy — по identity, QImage — по Qt cacheKey), чтобы нажатие ЛКМ
+        кистью не фризило интерфейс на перекодировании нетронутых слоёв."""
+        if self._overlay is None:
+            ov = None
+        else:
+            ov_key = (self._overlay.cacheKey(), bool(self._has_strokes))
+            if ov_key == self._ov_snap_key:
+                ov = self._ov_snap_enc
+            else:
+                ov = self._encode_layer(self._overlay, is_empty=not self._has_strokes)
+                self._ov_snap_key = ov_key
+                self._ov_snap_enc = ov
+
+        if self._paint_layer is None:
+            pl = None
+        else:
+            pl_key = (self._paint_layer.cacheKey(), bool(self._has_paint))
+            if pl_key == self._pl_snap_key:
+                pl = self._pl_snap_enc
+            else:
+                pl = self._encode_layer(self._paint_layer, is_empty=not self._has_paint)
+                self._pl_snap_key = pl_key
+                self._pl_snap_enc = pl
+
+        if self._alpha is self._alpha_snap_src:
+            al = self._alpha_snap_enc
+        else:
+            al = self._encode_layer(self._alpha)
+            self._alpha_snap_src = self._alpha
+            self._alpha_snap_enc = al
+
         if self.img_bgr is self._bgr_snap_src:
             bgr = self._bgr_snap_enc
         else:

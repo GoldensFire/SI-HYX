@@ -206,13 +206,18 @@ class _PaintedVideoCanvas(_api.QWidget):
 
     def cancel_crop(self):
         """«Отмена»: сбрасываем рамку и выходим из режима правки."""
+        self.clear_crop()
+        self.cropCancelled.emit()
+
+    def clear_crop(self):
+        """Сбросить рамку и выйти из режима правки без сигналов (после
+        применения кадрирования в проект)."""
         self._crop_norm = None
         self._crop_mode = False
         self._crop_drag = None
         self.setCursor(_api.Qt.CursorShape.ArrowCursor)
         self._update_crop_buttons()
         self.update()
-        self.cropCancelled.emit()
 
     def _widget_to_norm(self, wpt, clamp=True):
         vr = self.video_rect()
@@ -240,7 +245,7 @@ class _PaintedVideoCanvas(_api.QWidget):
         if not self.has_crop():
             return None
         r = self._crop_rect_screen()
-        tol = 10.0
+        tol = 12.0
         mx, my = wpt.x(), wpt.y()
         if not (r.left() - tol <= mx <= r.right() + tol
                 and r.top() - tol <= my <= r.bottom() + tol):
@@ -892,6 +897,7 @@ class _PaintedVideoCanvas(_api.QWidget):
                     self._crop_drag = 'br'
                     self._crop_anchor = n
                     self._crop_start_rect = _api.QRectF(self._crop_norm)
+            self.setCursor(self._crop_cursor(self._crop_drag))
             self._update_crop_buttons()
             self.update()
             ev.accept()

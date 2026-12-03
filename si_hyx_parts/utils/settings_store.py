@@ -3,6 +3,7 @@
 # See LICENSE and the public module for attribution and API.
 """settings.json: чтение, атомарная запись и снимки истории. Public namespace: utils."""
 import copy
+import shutil
 import threading
 
 import utils as _api
@@ -203,8 +204,25 @@ def save_settings(settings: dict) -> bool:
 
         if current_status == "ok":
             # В .bak (и в историю) уходит только валидный прежний файл.
+            # Копируем (а не переименовываем!) живой settings.json в .bak:
+            # если последующая подмена tmp → settings.json упадёт на блокировке
+            # антивируса, живой settings.json останется на месте.
             _api._snapshot_settings_history(_api.json.dumps(current, ensure_ascii=False, indent=2))
-            _api._replace_with_retry(_api.SETTINGS_FILE, _api.SETTINGS_FILE + ".bak")
+            bak_path = _api.SETTINGS_FILE + ".bak"
+            bak_tmp = f"{bak_path}.{_api.os.getpid()}.tmp"
+            try:
+                shutil.copy2(_api.SETTINGS_FILE, bak_tmp)
+                if not _api._replace_with_retry(bak_tmp, bak_path, retries=3):
+                    try:
+                        _api.os.remove(bak_tmp)
+                    except Exception:
+                        pass
+            except Exception:
+                try:
+                    if _api.os.path.exists(bak_tmp):
+                        _api.os.remove(bak_tmp)
+                except Exception:
+                    pass
         # current_status == 'corrupt'/'locked' → .bak НЕ трогаем: там лежит
         # последняя заведомо рабочая версия, и затирать её мусором нельзя.
 

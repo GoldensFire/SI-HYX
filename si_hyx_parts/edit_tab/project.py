@@ -192,6 +192,7 @@ class EditTabProjectMixin:
         self._update_total_time()
         self.update_selection_label()
         self._fx_update_mode()
+        self._crop_btn_sync()
         if n > 0:
             # Плеер на проекте: играть есть что, даже если на экране картинка.
             self.btn_play.setEnabled(True)
@@ -842,8 +843,10 @@ class EditTabProjectMixin:
                 self.project_text_delete()
             return
         self._project_snapshot()
+        removed = [self.project.clip(i) for i in ids]
         for i in ids:
             self.project.remove(i)
+        self._shape_after_delete(removed)
         self.project_timeline.selected = ""
         self._project_changed()
         if not self.project.is_empty():

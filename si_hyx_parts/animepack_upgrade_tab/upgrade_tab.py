@@ -40,8 +40,10 @@ class _UpgradeTask(_api.QRunnable):
         self.settings = settings
         self.signals = _api._UpgradeSignals()
         self._stop = False
+        self._save_on_stop = True
 
-    def stop(self):
+    def stop(self, save: bool = True):
+        self._save_on_stop = bool(save)
         self._stop = True
 
     def run(self):
@@ -50,7 +52,8 @@ class _UpgradeTask(_api.QRunnable):
                 self.path, self.settings,
                 log=self.signals.log.emit,
                 progress=lambda d, t, m: self.signals.progress.emit(d, t, m),
-                should_stop=lambda: self._stop)
+                should_stop=lambda: self._stop,
+                save_on_stop=lambda: self._save_on_stop)
             self.signals.finished.emit(upgrader.run())
         except _api.UpgradeError as e:
             self.signals.failed.emit(str(e))

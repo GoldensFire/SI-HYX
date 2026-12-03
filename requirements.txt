@@ -6,22 +6,23 @@
 # build.bat перед сборкой сверяет окружение с этим файлом.
 
 # --- Ядро: GUI, значки, изображения, сеть ---
-PyQt6==6.12.0
+PyQt6==6.12.1
 qtawesome==1.4.2
 Pillow==13.0.0             # ниже 13.0.0 — 41 CVE (см. dependabot), не откатывать
-pillow-heif==1.8.1
+pillow-heif==1.9.0
 requests==2.34.2
-httpx[http2]==0.28.1        # MangaLib public API; supported HTTP/2 transport
-google-auth==2.62.1        # OAuth service account / ADC для Google Chirp 3 HD
+httpx[http2]==0.29.0        # MangaLib public API; supported HTTP/2 transport
+google-auth==2.63.1        # OAuth service account / ADC для Google Chirp 3 HD
 PixivPy3==3.7.5           # поиск артов Pixiv по refresh token пользователя
 tzdata==2026.6             # суточная квота Gemini сбрасывается по Pacific Time
-certifi==2026.10.23          # корневые сертификаты; освежать при каждом релизе
+certifi==2026.11.20          # корневые сертификаты; освежать при каждом релизе
+cryptography==50.0.2        # проверка Ed25519-подписи manifest.json при автообновлении
 
 # --- Загрузчик ---
 # Единственный пакет БЕЗ пина: yt-dlp чинит поломки YouTube/TikTok/… релизами
 # раз в несколько дней, закрепить версию = получить нерабочую загрузку.
 yt-dlp
-playwright==1.64.1        # Alloha: живая сессия в установленном Edge/Chrome, без загрузки браузера
+playwright==1.65.2        # Alloha: живая сессия в установленном Edge/Chrome, без загрузки браузера
 
 # --- Вкладка «SiQuester» (по умолчанию выключена) ---
 # Дают настоящие звуковые волны и точный LUFS (ITU-R BS.1770-4). Без них вкладка
@@ -29,8 +30,8 @@ playwright==1.64.1        # Alloha: живая сессия в установл�
 # через bundled ffmpeg, .siq разбирается через xml.etree вместо lxml.
 soundfile==0.14.0
 pyloudnorm==0.2.0
-numpy==2.5.4
-lxml==6.1.3
+numpy==2.5.5
+lxml==6.2.1
 pykakasi==2.3.0          # чтение японских TTML в romaji без акустических моделей
 SudachiPy==0.7.0          # контекстные чтения кандзи и частиц в караоке
 SudachiDict-core==20261015
@@ -42,8 +43,8 @@ SudachiDict-core==20261015
 # opencv-python-headless; opencv-python/opencv-contrib-python рядом с ним
 # кладут второй cv2 и ломают обновление (WinError 5 на cv2.pyd). Если старые
 # варианты уже стоят: pip uninstall -y opencv-python opencv-contrib-python
-opencv-python-headless==5.0.0.93
-onnxruntime==1.31.1
+opencv-python-headless==5.1.0.95
+onnxruntime==1.32.0
 rapidocr==3.10.0           # локальное OCR через ONNX; требует opencv-python-headless
 rapidfuzz==3.14.6          # устойчивое сопоставление надписи с вариантами названия
 # Ускорение на видеокарте (в РАЗЫ быстрее). Ставить можно ТОЛЬКО ОДИН пакет

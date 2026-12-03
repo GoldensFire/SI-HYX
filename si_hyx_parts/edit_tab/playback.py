@@ -1514,6 +1514,7 @@ class EditTabPlaybackMixin:
         # Полный экран: видео в плеере или проект в просмотре с эффектами; в
         # режиме «только звук» смотреть нечего (fullscreen._fs_btn_sync).
         self._fs_btn_sync()
+        self._crop_btn_sync()
         _aob = getattr(self, "btn_audio_only", None)
         if _aob is not None:
             _aob.setEnabled(has_video)
@@ -1521,7 +1522,7 @@ class EditTabPlaybackMixin:
                 # Загрузили аудиофайл — режим сам себя выключает: у плеера и так
                 # нет видео, а подсвеченная кнопка сбивала бы с толку.
                 _aob.setChecked(False)
-        for name in ("btn_save_frame", "btn_crop_frame", "btn_pixelize",
+        for name in ("btn_save_frame", "btn_pixelize",
                      "btn_create_subs", "btn_image_overlay"):
             b = getattr(self, name, None)
             if b is not None:
@@ -1535,12 +1536,8 @@ class EditTabPlaybackMixin:
         b = getattr(self, "btn_track_object", None)
         if b is not None and not getattr(self, "_trk_running", False):
             b.setEnabled(has_video)
-        # Нет визуала (ни видео, ни картинки) — выходим из режима кадрирования рамки.
+        # Нет визуала (ни видео, ни картинки) — сбрасываем пикселизацию и накладки.
         if not has_visual:
-            b = getattr(self, "btn_crop_frame", None)
-            if b is not None and b.isChecked():
-                b.setChecked(False)
-            # …и сбрасываем пикселизацию.
             if getattr(self, "_pixelize_active", False) or (
                     getattr(self, "btn_pixelize", None) is not None
                     and self.btn_pixelize.isChecked()):

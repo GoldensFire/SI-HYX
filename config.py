@@ -222,8 +222,9 @@ class _Resp:
     """Минимальная обёртка над requests.Response для совместимости с кодом,
     который раньше работал с urllib: .read() / .read(n), .headers.get(),
     статус, и работа как контекст-менеджер (`with ... as r:`)."""
-    def __init__(self, r):
+    def __init__(self, r, session=None):
         self._r = r
+        self._session = session
         self._it = None
         self.headers = r.headers
         self.status = r.status_code
@@ -247,14 +248,87 @@ class _Resp:
     def close(self):
         try: self._r.close()
         except Exception: pass
+        if self._session is not None:
+            try: self._session.close()
+            except Exception: pass
+
+
+def _system_ssl_context():
+    """SSLContext, доверяющий системному хранилищу сертификатов ОС.
+    Сначала пробуем truststore (если установлен), иначе стандартный
+    ssl.create_default_context(), который на Windows читает сертификаты из
+    Windows CryptoAPI (ROOT/CA) — включая корневые сертификаты антивирусов
+    с проверкой HTTPS (Kaspersky, ESET, Avast/AVG, Bitdefender)."""
+    import ssl
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _http_get_system_ssl(url, headers, timeout, stream):
+    """Повторный GET через системное хранилище сертификатов (без отключения
+    проверки TLS). Возвращает (response, session)."""
+    requests = _requests()
+    from requests.adapters import HTTPAdapter
+    ctx = _system_ssl_context()
+
+    class _SysSSLAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = ctx
+            return super().init_poolmanager(*args, **kwargs)
+
+        def proxy_manager_for(self, *args, **kwargs):
+            kwargs["ssl_context"] = ctx
+            return super().proxy_manager_for(*args, **kwargs)
+
+    sess = requests.Session()
+    try:
+        sess.mount("https://", _SysSSLAdapter())
+        r = sess.get(url, headers=headers, timeout=timeout, stream=stream)
+        r.raise_for_status()
+        return r, sess
+    except Exception:
+        try:
+            sess.close()
+        except Exception:
+            pass
+        raise
+
+
+def is_ssl_cert_error(exc) -> bool:
+    """True, если исключение (или его причина) связано с ошибкой проверки TLS/SSL."""
+    import ssl
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        text = str(cur).lower()
+        if ("certificate_verify_failed" in text
+                or "sslcertverificationerror" in text
+                or "certificate verify failed" in text):
+            return True
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+        if cur is None and getattr(exc, "args", None):
+            for a in exc.args:
+                if isinstance(a, BaseException) and id(a) not in seen:
+                    cur = a
+                    break
+    return False
+
 
 def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, log_fn=None):
     """GET через requests с проверкой TLS-сертификата.
+    Сначала используется certifi (нужен для Windows Sandbox). При SSLError
+    повторяет запрос через системное хранилище сертификатов ОС (без отключения
+    проверки) — это чинит HTTPS-сканирование антивирусов.
     allow_insecure=False (по умолчанию): повтора без проверки НЕТ, нужен
     валидный сертификат.
-    allow_insecure=True: при SSL-ошибке повторяет без проверки (verify=False)
-    с записью предупреждения в лог (использовать только явно там, где это
-    осознанно допустимо).
+    allow_insecure=True: если не помогло и системное хранилище, повторяет без
+    проверки (verify=False) с записью предупреждения в лог.
     Возвращает _Resp (совместим со старым urllib-кодом)."""
     requests = _requests()
     h = headers or {}
@@ -263,6 +337,21 @@ def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, l
         r.raise_for_status()
         return _Resp(r)
     except requests.exceptions.SSLError as exc:
+        # 1) Повтор через системное хранилище сертификатов ОС (Windows CryptoAPI / truststore).
+        #    Не выполняем, если requests.get был подменён в тесте на фейковый.
+        if getattr(requests, "get", None) is getattr(requests.api, "get", None):
+            try:
+                r, sess = _http_get_system_ssl(url, h, timeout, stream)
+                logging.getLogger("si_hyx.http").info(
+                    "TLS через certifi не прошёл для %s — запрос выполнен через "
+                    "системное хранилище сертификатов ОС.", url
+                )
+                return _Resp(r, session=sess)
+            except Exception as sys_exc:
+                logging.getLogger("si_hyx.http").debug(
+                    "Повтор через системное хранилище TLS для %s не удался: %s",
+                    url, sys_exc
+                )
         if not allow_insecure:
             raise
         msg = f"ВНИМАНИЕ: ошибка проверки TLS для {url} ({exc}) — повтор без проверки сертификата."

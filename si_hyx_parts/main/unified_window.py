@@ -36,8 +36,11 @@ class UnifiedWindow(
     log_signal = _api.pyqtSignal(str)              # потокобезопасный лог (из фоновых потоков → GUI)
     update_available_sig = _api.pyqtSignal(str, str, int, str, str)  # версия, ссылка на zip, размер (байт), sha256 архива ("" = не проверять), ченжлог
     update_ready_sig = _api.pyqtSignal(str)        # путь к распакованной новой версии (готово к установке)
-    ffmpeg_missing_sig = _api.pyqtSignal(str)      # проверка ffmpeg в фоне не прошла: причина (из потока → GUI)
-    repair_download_sig = _api.pyqtSignal(str, str, str)  # починка bin: версия, ссылка на full-zip, sha256
+    update_spawn_done_sig = _api.pyqtSignal(bool, str, str)  # (ok, log_path, src_root) после запуска апдейтера в фоне
+    ffmpeg_missing_sig = _api.pyqtSignal(str)      # проверка bin/ffmpeg в фоне не прошла: причина (из потока → GUI)
+    repair_download_sig = _api.pyqtSignal(str, str, str, str)  # починка bin: версия, ссылка, sha256, режим (bin_only|full)
+    settings_unlocked_sig = _api.pyqtSignal(object, str)  # настройки прочитались после временной блокировки
+    settings_retry_failed_sig = _api.pyqtSignal()  # за ~15 с файл настроек так и не разблокировался
 
     # ВНИМАНИЕ РАЗРАБОТЧИКА: В этом приложении категорически запрещено использовать
     # эмодзи. Все новые иконки добавлять строго через метод get_icon() из библиотеки
@@ -50,6 +53,24 @@ class UnifiedWindow(
         self.setWindowTitle(_api.APP_TITLE)
         if _api.APP_ICON:
             self.setWindowIcon(_api.QIcon(_api.APP_ICON))
+
+        # IPC-сервер поднимаем в самом начале __init__ (ДО построения вкладок):
+        # второй экземпляр ждёт подключения ~1.5 с, и при долгом старте (или в
+        # песочнице антивируса) сокет должен принимать соединения как можно раньше.
+        self._ipc_init_warning = ""
+        self._ipc_server = _api.QLocalServer(self)
+        if not self._ipc_server.listen("YasperMoglotIPC"):
+            probe = _api.QLocalSocket()
+            probe.connectToServer("YasperMoglotIPC")
+            alive = probe.waitForConnected(200)
+            if alive:
+                probe.disconnectFromServer()
+                self._ipc_init_warning = "IPC-сервер: другой экземпляр уже слушает YasperMoglotIPC."
+            else:
+                _api.QLocalServer.removeServer("YasperMoglotIPC")
+                if not self._ipc_server.listen("YasperMoglotIPC"):
+                    self._ipc_init_warning = f"IPC-сервер не удалось запустить: {self._ipc_server.errorString()}"
+        self._ipc_server.newConnection.connect(self._on_ipc_connection)
         screen = _api.QApplication.primaryScreen()
         try: geom = screen.availableGeometry(); max_h = geom.height() - 80
         except Exception: geom = screen.geometry(); max_h = geom.height() - 80
@@ -72,7 +93,10 @@ class UnifiedWindow(
         self.log_signal.connect(self.log)
         self.update_available_sig.connect(self._on_update_available)
         self.update_ready_sig.connect(self._apply_update)
+        self.update_spawn_done_sig.connect(self._on_updater_spawned)
         self.repair_download_sig.connect(self._on_repair_download_ready)
+        self.settings_unlocked_sig.connect(self._on_settings_unlocked)
+        self.settings_retry_failed_sig.connect(self._on_settings_retry_failed)
 
         # Колёсико мыши: меняет ли значения в полях (по умолчанию — нет, только прокрутка)
         self._wheel_changes_values = False
@@ -460,23 +484,9 @@ class UnifiedWindow(
         except Exception:
             pass
 
-        # IPC-сервер: принимает файлы от нового запуска через ПКМ проводника
-        # и команды активации окна от второго экземпляра.
-        self._ipc_server = _api.QLocalServer(self)
-        if not self._ipc_server.listen("YasperMoglotIPC"):
-            # Сокет мог остаться от аварийно завершившегося процесса.
-            # Удаляем его только если живой сервер на нём не отвечает.
-            probe = _api.QLocalSocket()
-            probe.connectToServer("YasperMoglotIPC")
-            alive = probe.waitForConnected(200)
-            if alive:
-                probe.disconnectFromServer()
-                self.log("IPC-сервер: другой экземпляр уже слушает YasperMoglotIPC.")
-            else:
-                _api.QLocalServer.removeServer("YasperMoglotIPC")
-                if not self._ipc_server.listen("YasperMoglotIPC"):
-                    self.log(f"IPC-сервер не удалось запустить: {self._ipc_server.errorString()}")
-        self._ipc_server.newConnection.connect(self._on_ipc_connection)
+        # Логируем предупреждение IPC-сервера (сам сервер уже поднят в начале __init__).
+        if getattr(self, "_ipc_init_warning", ""):
+            self.log(self._ipc_init_warning)
 
         # HTTP-сервер: принимает URL от браузерного расширения (localhost:7432).
         # По умолчанию выключен — включается в Настройках.
@@ -504,11 +514,12 @@ class UnifiedWindow(
             _api.QTimer.singleShot(0, self._build_deferred_tabs_step)
 
     def _check_ffmpeg_async(self):
-        """Запускает проверку ffmpeg в отдельном потоке (см. __init__): сам запуск
-        процесса блокирующий, а держать на нём цикл событий незачем."""
+        """Запускает единую проверку инструментов bin (ffmpeg, ffprobe, yt-dlp,
+        deno) в отдельном потоке (см. __init__): сам запуск процесса блокирующий,
+        а держать на нём цикл событий незачем."""
         def worker():
             try:
-                problem = _api.ffmpeg_problem()
+                problem = _api.bin_tools_problem()
             except Exception as e:
                 problem = f"error: {e}"
             if problem:
@@ -519,46 +530,73 @@ class UnifiedWindow(
         _api.threading.Thread(target=worker, daemon=True).start()
 
     def _on_ffmpeg_missing(self, problem=""):
-        """Окно «нет ffmpeg» с причиной и починкой.
+        """Окно «нет ffmpeg / инструментов bin» с причиной и починкой.
 
-        Почти всегда это неполная установка: скачан UpdateHYX-архив (он только
-        для автообновления, в нём нет bin), из архива вытащен один .exe, или
-        антивирус убрал/заблокировал bin/ffmpeg.exe. Кнопка «Скачать и
-        починить» ставит full-архив последнего релиза тем же путём, что и
-        автообновление (распаковка поверх папки и перезапуск)."""
+        Если рядом есть bin/.binver (установка была полной), пропажа файлов
+        указывает на карантин антивируса — даём точную инструкцию по
+        восстановлению. Кнопка «Скачать и починить» скачивает компактный
+        bin-архив последнего релиза (или full-архив для старых релизов)."""
         html = _api.html.escape
         frozen = bool(getattr(_api.sys, "frozen", False))
         if frozen:
             app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
         else:
             app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.__file__))
+        bin_dir = _api.os.path.join(app_dir, "bin")
+        has_binver = _api.os.path.isfile(_api.os.path.join(bin_dir, ".binver"))
+        av_recovery = (
+            "Откройте <b>Безопасность Windows → Защита от вирусов и угроз → "
+            "Журнал защиты → Восстановить</b> и добавьте папку программы в "
+            "исключения антивируса, либо нажмите «Скачать и починить»."
+        )
         exe = _api.FFMPEG
         if not _api.os.path.isabs(exe):
-            exe = _api.os.path.join(app_dir, "bin", "ffmpeg.exe" if _api.IS_WIN else "ffmpeg")
-        self.log(f"ffmpeg не работает ({problem or 'неизвестно'}): {exe}")
+            exe = _api.os.path.join(bin_dir, "ffmpeg.exe" if _api.IS_WIN else "ffmpeg")
+        self.log(f"Проверка bin/ffmpeg не прошла ({problem or 'неизвестно'}): {exe}")
         page = f"{_api.GITHUB_URL}/releases/latest"
-        if problem == "missing":
-            head = "Не найден ffmpeg."
-            why = ("Обычно это значит, что скачан архив <b>UpdateHYX-….zip</b> — он только "
-                   "для автообновления, в нём нет папки bin, — или из архива распакован "
-                   "один SI-HYX.exe. Нужен архив <b>SI-HYX-v…-full.zip</b>, распакованный "
-                   "целиком.")
-        elif problem.startswith("blocked"):
-            head = "ffmpeg найден, но Windows не даёт его запустить."
-            why = (f"Ошибка: {html(problem.partition(': ')[2])}<br>Скорее всего, его "
-                   "заблокировал антивирус. Добавьте папку программы в исключения "
-                   "антивируса или установите полную версию заново.")
+        title = "Нет ffmpeg"
+        if problem.startswith("missing_tools:"):
+            missing_list = problem.partition(": ")[2].strip()
+            title = "Повреждена папка bin"
+            head = f"В папке bin отсутствуют файлы: {html(missing_list)}."
+            if has_binver:
+                why = ("Установка была полной (найден bin\\.binver) — файлы удалены, "
+                       "вероятно антивирусом.<br>" + av_recovery)
+            else:
+                why = ("Обычно это значит, что папка bin скопирована не полностью "
+                       "или часть файлов удалил антивирус.<br>" + av_recovery)
+            text = (f"<b>{head}</b><br>Без них могут не работать скачивание видео "
+                    f"(YouTube 1080p+ требует deno.exe, загрузчик — yt-dlp.exe) или "
+                    f"анализ медиа.<br><br>Папка:<br>{html(bin_dir)}"
+                    f"<br><br>{why}<br><br>"
+                    f'Релизы: <a href="{page}" style="color:#89b4fa;">{page}</a>')
         else:
-            head = "ffmpeg найден, но не запускается."
-            why = (f"Причина: {html(problem.partition(': ')[2] or problem)}<br>Файлы в папке "
-                   "bin повреждены или неполные — установите полную версию заново.")
-        text = (f"<b>{head}</b><br>Без него не работают перекодирование, Монтаж, "
-                f"обрезка и скачивание видео.<br><br>Ожидается файл:<br>{html(exe)}"
-                f"<br><br>{why}<br><br>"
-                f'Полная версия: <a href="{page}" style="color:#89b4fa;">{page}</a>')
+            if problem == "missing":
+                head = "Не найден ffmpeg."
+                if has_binver:
+                    why = ("Файл удалён, вероятно антивирусом (в папке bin есть "
+                           "метка полной установки .binver).<br>" + av_recovery)
+                else:
+                    why = ("Обычно это значит, что скачан архив <b>UpdateHYX-….zip</b> — он только "
+                           "для автообновления, в нём нет папки bin, — или из архива распакован "
+                           "один SI-HYX.exe. Нужен архив <b>SI-HYX-v…-full.zip</b>, распакованный "
+                           "целиком.")
+            elif problem.startswith("blocked"):
+                head = "ffmpeg найден, но Windows не даёт его запустить."
+                why = (f"Ошибка: {html(problem.partition(': ')[2])}<br>Скорее всего, его "
+                       "заблокировал антивирус. Добавьте папку программы в исключения "
+                       "антивируса или установите полную версию заново.")
+            else:
+                head = "ffmpeg найден, но не запускается."
+                why = (f"Причина: {html(problem.partition(': ')[2] or problem)}<br>Файлы в папке "
+                       "bin повреждены или неполные — установите полную версию заново.")
+            text = (f"<b>{head}</b><br>Без него не работают перекодирование, Монтаж, "
+                    f"обрезка и скачивание видео.<br><br>Ожидается файл:<br>{html(exe)}"
+                    f"<br><br>{why}<br><br>"
+                    f'Полная версия: <a href="{page}" style="color:#89b4fa;">{page}</a>')
         repair = "Скачать и починить"
         actions = ([repair] if frozen else []) + ["Открыть страницу загрузки", "Закрыть"]
-        choice = _api.msgbox_actions(self, "Нет ffmpeg", text, actions)
+        choice = _api.msgbox_actions(self, title, text, actions)
         if choice == repair:
             self._repair_bundled_tools()
         elif choice == "Открыть страницу загрузки":
@@ -572,23 +610,82 @@ class UnifiedWindow(
         else:
             self.tab_media.add_paths(paths)
 
-    def _load_settings(self):
-        s, status = _api.load_settings_ex()
+    def _start_locked_settings_retry(self):
+        """Повторяет чтение заблокированного settings.json в фоне (до ~15 с).
+        После обновления антивирус часто сканирует свежие файлы первые несколько
+        секунд — как только файл освободится, применяем настройки и включаем
+        сохранение без перезапуска программы."""
+        def _worker():
+            deadline = _api.time.monotonic() + 15.0
+            while _api.time.monotonic() < deadline:
+                _api.time.sleep(1.0)
+                if not getattr(self, "_settings_readonly", False):
+                    return
+                try:
+                    data, st = _api.load_settings_ex()
+                except Exception:
+                    continue
+                if st in ("ok", "recovered") and isinstance(data, dict) and data:
+                    try:
+                        self.settings_unlocked_sig.emit(data, st)
+                    except Exception:
+                        pass
+                    return
+                if st != "locked":
+                    break
+            if getattr(self, "_settings_readonly", False):
+                try:
+                    self.settings_retry_failed_sig.emit()
+                except Exception:
+                    pass
+
+        _api.threading.Thread(
+            target=_worker, name="sihyx-settings-unlock", daemon=True
+        ).start()
+
+    def _on_settings_unlocked(self, data, status: str):
+        """GUI-поток: заблокированный файл настроек освободился — применяем."""
+        if not getattr(self, "_settings_readonly", False):
+            return
+        try:
+            self._load_settings(s_override=data, status_override=status)
+            self._settings_readonly = False
+            self.log("Файл настроек разблокирован — настройки загружены, сохранение включено.")
+        except Exception as e:
+            self.log(f"Не удалось применить разблокированные настройки: {e}")
+            self._warn_settings_readonly()
+
+    def _on_settings_retry_failed(self):
+        """GUI-поток: за ~15 с файл настроек так и не разблокировался."""
+        if getattr(self, "_settings_readonly", False):
+            self._warn_settings_readonly()
+
+    def _load_settings(self, s_override=None, status_override=None):
+        if s_override is not None:
+            s, status = s_override, (status_override or "ok")
+        else:
+            s, status = _api.load_settings_ex()
         # Прочитать не вышло, хотя сохранённые настройки на диске ЕСТЬ (файл
         # занят антивирусом/другим процессом). Дальше всё поднимется на
         # дефолтах, и первое же авто-сохранение (оно висит на КАЖДОМ
         # чекбоксе/поле, см. _attach_save_handlers, и срабатывает при выходе)
         # записало бы эти дефолты поверх настроек пользователя — насовсем,
         # вместе с .bak. Именно так «слетали все настройки». Поэтому на такой
-        # запуск сохранение выключается целиком: настройки на диске остаются
-        # нетронутыми, а перезапуск (когда файл снова читается) всё возвращает.
+        # запуск сохранение выключается: при 'locked' пробуем перечитать в фоне
+        # до ~15 с и включаем сохранение, как только файл освободится.
         self._settings_readonly = (status == "locked"
                                    or bool(not s and _api.settings_files_exist()))
         if self._settings_readonly:
-            self.log("НАСТРОЙКИ НЕ ПРОЧИТАЛИСЬ: файл настроек есть, но открыть/разобрать "
-                     "его не удалось — работаем на значениях по умолчанию, СОХРАНЕНИЕ "
-                     "ОТКЛЮЧЕНО до перезапуска (файл на диске не тронут).")
-            self._warn_settings_readonly()
+            if status == "locked" and s_override is None:
+                self.log("НАСТРОЙКИ ВРЕМЕННО ЗАНЯТЫ: файл настроек заблокирован "
+                         "(вероятно, антивирусом) — повторяю чтение в фоне до 15 с, "
+                         "сохранение пока отключено (файл на диске не тронут).")
+                self._start_locked_settings_retry()
+            else:
+                self.log("НАСТРОЙКИ НЕ ПРОЧИТАЛИСЬ: файл настроек есть, но открыть/разобрать "
+                         "его не удалось — работаем на значениях по умолчанию, СОХРАНЕНИЕ "
+                         "ОТКЛЮЧЕНО до перезапуска (файл на диске не тронут).")
+                self._warn_settings_readonly()
         elif status == "recovered":
             # Основной файл и .bak оказались непригодны, но настройки подняты из
             # снимка истории (см. utils._snapshot_settings_history) — работаем

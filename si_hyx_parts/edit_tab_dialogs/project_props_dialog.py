@@ -284,10 +284,17 @@ class _PropsDialog(_api.QDialog):
         bb.button(_api.QDialogButtonBox.StandardButton.Apply).clicked.connect(self._apply)
         lay.addWidget(bb)
 
-    def _page(self, title):
+    def _page(self, title, scroll=False):
         page = _api.QWidget()
         form = _api.QFormLayout(page)
-        self.tabs.addTab(page, title)
+        if scroll:
+            area = _api.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(_api.QFrame.Shape.NoFrame)
+            area.setWidget(page)
+            self.tabs.addTab(area, title)
+        else:
+            self.tabs.addTab(page, title)
         return form
 
     def values(self):
@@ -426,7 +433,12 @@ class TextPropsDialog(_PropsDialog):
         self._style0 = dict(item.style or {})
         f = self._page("Текст")
         self.text = _api.QPlainTextEdit(item.text)
-        self.text.setMinimumHeight(80)
+        self.text.setMinimumHeight(90)
+        self.text.setMaximumHeight(160)
+        self.text.setStyleSheet(
+            f"QPlainTextEdit {{ background: {_api.C['surface']}; color: {_api.C['text']}; "
+            f"border: 1px solid {_api.C['border']}; border-radius: 6px; padding: 6px; }}"
+            f"QPlainTextEdit:focus {{ border-color: {_api.C['accent']}; }}")
         f.addRow("Текст", self.text)
         self.start = _spin(0.0, 86400.0, item.start)
         self.end = _spin(0.0, 86400.0, item.end)
@@ -488,7 +500,7 @@ class TextPropsDialog(_PropsDialog):
         f.addRow("Уход", self.anim_out)
 
         # Остальные числовые ключи стиля text_fx: «—» — не задано (как в файле).
-        f = self._page("Ещё")
+        f = self._page("Ещё", scroll=True)
         self.extra = {}
         for k, (typ, lo, hi) in _tfx.STYLE_KEYS.items():
             if typ is float:
@@ -511,6 +523,7 @@ class TextPropsDialog(_PropsDialog):
                 row.addStretch(1)
                 f.addRow(k, row)
                 self.extra[k] = (chk, w)
+        self.text.setFocus()
 
     def values(self):
         style = dict(self._style0)

@@ -18,6 +18,7 @@ from si_hyx_parts.edit_tab.project_texts import EditTabProjectTextsMixin
 from si_hyx_parts.edit_tab.project_fx import EditTabProjectFxMixin
 from si_hyx_parts.edit_tab.project_props import EditTabProjectPropsMixin
 from si_hyx_parts.edit_tab.project_frame import EditTabProjectFrameMixin
+from si_hyx_parts.edit_tab.project_shapes import EditTabProjectShapesMixin
 from si_hyx_parts.edit_tab.timeline_seek import EditTabTimelineSeekMixin
 from si_hyx_parts.edit_tab.subtitle_sync import EditTabSubtitleSyncMixin
 from si_hyx_parts.edit_tab.project_audio import EditTabProjectAudioMixin
@@ -45,6 +46,7 @@ class EditTab(
     EditTabProjectFxMixin,
     EditTabProjectPropsMixin,
     EditTabProjectFrameMixin,
+    EditTabProjectShapesMixin,
     EditTabProjectAudioMixin,
     EditTabSpliceBridgeMixin,
     EditTabProjectSoundMixin,
@@ -869,7 +871,8 @@ class EditTab(
         # Убиваем все фоновые ffmpeg-процессы, чтобы не остались зомби (баг #3).
         for attr in ('ffmpeg_thread', 'proxy_thread', 'audio_worker',
                      '_audio_partial_worker', '_vinp_worker', '_trk_worker',
-                     '_entrance_worker', '_sub_sync_worker', '_proj_prep_worker'):
+                     '_entrance_worker', '_sub_sync_worker', '_sub_edit_worker',
+                     '_proj_prep_worker'):
             w = getattr(self, attr, None)
             if w is None:
                 continue

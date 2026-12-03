@@ -35,8 +35,19 @@ REM update-архив именуется ОТДЕЛЬНО от полного (�
 REM было перепутать с основным архивом релиза. Апдейтер опознаёт update-архив по
 REM префиксу «UpdateHYX» (см. _pick_update_asset в main.py).
 set "UPDATE_ZIP=UpdateHYX-v%APP_VERSION%.zip"
+set "BIN_ZIP=BinHYX-v%APP_VERSION%.zip"
 set "FULL_ZIP=SI-HYX-v%APP_VERSION%-full.zip"
 echo Version: %APP_VERSION%   ->   "%RELEASE_NAME%"
+
+REM Проверка ключа подписи манифеста ДО начала сборки: если в config.py задан
+REM UPDATE_MANIFEST_PUBLIC_KEY, но не выставлена SIHYX_MANIFEST_SIGNING_KEY,
+REM клиенты отвергнут неподписанный manifest.json.
+python -c "import config, os, sys; pub = (getattr(config, 'UPDATE_MANIFEST_PUBLIC_KEY', '') or '').strip(); key = os.environ.get('SIHYX_MANIFEST_SIGNING_KEY', '').strip(); sys.exit(1 if (pub and not key) else 0)"
+if errorlevel 1 (
+    echo [ERROR] UPDATE_MANIFEST_PUBLIC_KEY is set in config.py, but SIHYX_MANIFEST_SIGNING_KEY is not defined.
+    if not "%NONINTERACTIVE%"=="1" pause
+    exit /b 1
+)
 
 REM Метки [STEP n/9] — по ним build_gui.py считает прогресс/ETA сборки.
 REM Печатаются ПЕРЕД тем шагом, который сейчас начинается (см. STEP_WEIGHTS
@@ -132,6 +143,14 @@ if errorlevel 1 (
     if not "%NONINTERACTIVE%"=="1" pause
     exit /b 1
 )
+REM Отдельный компактный bin-архив для быстрой починки bin (ffmpeg/yt-dlp/deno)
+REM без скачивания гигабайтного full-архива с моделями.
+python -u tools\make_release_zip.py "dist\%RELEASE_NAME%\bin" "dist\%BIN_ZIP%" --step 0
+if errorlevel 1 (
+    echo [ERROR] Could not create bin archive.
+    if not "%NONINTERACTIVE%"=="1" pause
+    exit /b 1
+)
 
 REM 8) full-архив (код + bin + models + .binver). Для новых клиентов и при
 REM    изменённых внешних ассетах (новый bin или новая модель).
@@ -151,7 +170,7 @@ REM    silent берётся из config.SILENT_UPDATE (см. build_gui.py / mak
 echo [STEP 9/9] Writing manifest.json...
 REM reuse-binver: шаг 7 только что посчитал bin_sha по bin+models. Без флага
 REM манифест читал бы эти же полтора гигабайта второй раз.
-python -u make_manifest.py manifest "dist\%RELEASE_NAME%" "dist" "dist\%UPDATE_ZIP%" "dist\%FULL_ZIP%" reuse-binver
+python -u make_manifest.py manifest "dist\%RELEASE_NAME%" "dist" "dist\%UPDATE_ZIP%" "dist\%FULL_ZIP%" reuse-binver --bin-zip "dist\%BIN_ZIP%"
 if errorlevel 1 (
     echo [ERROR] make_manifest.py manifest failed.
     if not "%NONINTERACTIVE%"=="1" pause
@@ -162,9 +181,10 @@ echo.
 echo DONE. Program is here:  dist\%RELEASE_NAME%\
 echo Run: dist\%RELEASE_NAME%\SI-HYX.exe
 echo.
-echo Upload these 3 assets to the GitHub Release:
+echo Upload these 4 assets to the GitHub Release:
 echo   1) dist\%FULL_ZIP%     ^(full: code + bin + models^)
 echo   2) dist\%UPDATE_ZIP%   ^(update only: code, no bin/models^)
-echo   3) dist\manifest.json             ^(version + bin/update/full SHA^)
+echo   3) dist\%BIN_ZIP%      ^(bin only: ffmpeg/ffprobe/yt-dlp/deno^)
+echo   4) dist\manifest.json             ^(version + bin/update/full SHA^)
 echo.
 if not "%NONINTERACTIVE%"=="1" pause

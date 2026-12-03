@@ -56,6 +56,90 @@ run_hidden.__module__ = _api.__name__
 _api.run_hidden = run_hidden
 
 
+def run_hidden_progress(cmd: list, duration: float,
+                        on_frac: _api.Optional[_api.Callable[[float], None]] = None,
+                        should_stop: _api.Optional[_api.Callable[[], bool]] = None,
+                        timeout: float = _api.VIDEO_TIMEOUT) -> int:
+    """Запускает ffmpeg с ``-progress pipe:1`` и передаёт долю готовности
+    (0..1) в ``on_frac`` по строкам ``out_time_us=...``. Остановка по
+    ``should_stop`` и таймауту такая же мгновенная, как в ``run_hidden``."""
+    import threading
+    kw = ({"creationflags": _api.CREATE_NO_WINDOW | _api._LOW_PRIORITY}
+          if _api.os.name == "nt" else {})
+    try:
+        proc = _api.subprocess.Popen(
+            cmd, stdout=_api.subprocess.PIPE, stderr=_api.subprocess.DEVNULL,
+            **kw)
+    except Exception:  # noqa: BLE001 — нет ffmpeg, нет прав и т.п.
+        return 1
+
+    def _read():
+        if proc.stdout is None:
+            return
+        last_sent = -1.0
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.decode("utf-8", "replace").strip()
+                sec = None
+                if line.startswith("out_time_us="):
+                    val = line.split("=", 1)[1].strip()
+                    if val.lstrip("-").isdigit():
+                        sec = max(0, int(val)) / 1_000_000.0
+                elif line.startswith("out_time_ms="):
+                    val = line.split("=", 1)[1].strip()
+                    if val.lstrip("-").isdigit():
+                        sec = max(0, int(val)) / 1_000_000.0
+                if sec is not None and duration > 0.1 and on_frac is not None:
+                    frac = min(0.99, max(0.0, sec / duration))
+                    if frac - last_sent >= 0.01:
+                        last_sent = frac
+                        try:
+                            on_frac(frac)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=_read, name="siqffmpeg_prog", daemon=True)
+    reader.start()
+    deadline = _api.time.monotonic() + max(1.0, float(timeout))
+    while True:
+        code = proc.poll()
+        if code is not None:
+            reader.join(timeout=1.0)
+            return code
+        if (should_stop and should_stop()) or _api.time.monotonic() > deadline:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001 — процесс мог уже умереть сам
+                pass
+            reader.join(timeout=1.0)
+            return 1
+        _api.time.sleep(0.2)
+
+run_hidden_progress.__module__ = _api.__name__
+_api.run_hidden_progress = run_hidden_progress
+
+
+def parse_probe_duration(text: str) -> float:
+    """Длительность в секундах из ответа ffprobe (0.0 — узнать не вышло)."""
+    dur = 0.0
+    for line in str(text or "").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "duration":
+            try:
+                v = float(value.strip())
+                if v > dur:
+                    dur = v
+            except ValueError:
+                pass
+    return dur
+
+parse_probe_duration.__module__ = _api.__name__
+_api.parse_probe_duration = parse_probe_duration
+
+
 def parse_probe_kbps(text: str, size: int = 0) -> int:
     """Битрейт (кбит/с) из ответа ffprobe. 0 — узнать не вышло.
 

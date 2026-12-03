@@ -48,6 +48,21 @@ class UnifiedWindowUpdatesMixin:
 
         _api.threading.Thread(target=_run, daemon=True).start()
 
+    @staticmethod
+    def _ssl_hint(exc) -> str:
+        """Подсказка пользователю при ошибке проверки SSL-сертификата."""
+        try:
+            if _api.is_ssl_cert_error(exc):
+                return (
+                    " (Ошибка проверки SSL-сертификата. Если у вас антивирус с "
+                    "проверкой HTTPS — Kaspersky, ESET, Avast/AVG, Bitdefender — "
+                    "отключите сканирование защищённых соединений для github.com "
+                    "и api.github.com.)"
+                )
+        except Exception:
+            pass
+        return ""
+
     # ------------------------------------------------------------------
     # Автообновление через GitHub Releases
     # ------------------------------------------------------------------
@@ -83,8 +98,14 @@ class UnifiedWindowUpdatesMixin:
                         f"Обновлений нет. Текущая версия: {_api.APP_VERSION}"
                         f" (последняя: {best_tag or '—'}).")
             except Exception as e:
-                if not silent:
-                    self.log_signal.emit(f"Не удалось проверить обновления: {e}")
+                hint = self._ssl_hint(e)
+                if silent:
+                    import logging as _logging
+                    _logging.getLogger("si_hyx.updates").warning(
+                        "Тихая проверка обновлений не удалась: %s%s", e, hint
+                    )
+                else:
+                    self.log_signal.emit(f"Не удалось проверить обновления: {e}{hint}")
 
         _api.threading.Thread(target=_run, daemon=True).start()
 
@@ -119,15 +140,16 @@ class UnifiedWindowUpdatesMixin:
         """Хеш текущего набора bin — читаем из bin/.binver рядом с программой.
         Пусто, если файла нет (старая установка без манифеста) → значит «bin
         неизвестен», и обновление возьмёт полный zip. Пусто и тогда, когда
-        .binver есть, а самого ffmpeg нет (антивирус удалил, файлы растеряны):
-        иначе update-архив без bin так и оставил бы программу без ffmpeg."""
+        .binver есть, а какого-либо из ключевых инструментов bin нет
+        (антивирус удалил ffmpeg, ffprobe, yt-dlp или deno): иначе update-архив
+        без bin так и оставил бы программу с неполным bin."""
         try:
             if getattr(_api.sys, "frozen", False):
                 app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
             else:
                 app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.__file__))
             bin_dir = _api.os.path.join(app_dir, "bin")
-            for tool in ("ffmpeg", "ffprobe"):
+            for tool in ("ffmpeg", "ffprobe", "yt-dlp", "deno"):
                 exe = tool + (".exe" if _api.IS_WIN else "")
                 if not _api.os.path.isfile(_api.os.path.join(bin_dir, exe)):
                     return ""
@@ -142,26 +164,37 @@ class UnifiedWindowUpdatesMixin:
         return len(s) == 64 and all(c in "0123456789abcdef" for c in s)
 
     @staticmethod
-    def _verify_manifest_signature(manifest: dict, public_key_hex: str) -> bool:
+    def _verify_manifest_signature(manifest: dict, public_key_hex: str):
+        """Проверяет Ed25519-подпись manifest.json.
+        Возвращает (ok: bool, err: str), различая отсутствие модуля cryptography
+        и неверную подпись."""
         sig_hex = str(manifest.get("signature", "") or "").strip()
         if not sig_hex or not public_key_hex:
-            return False
+            return False, "Подпись manifest.json отсутствует."
         try:
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        except ImportError:
+            return False, (
+                "Не удалось проверить подпись manifest.json: в сборке отсутствует "
+                "модуль cryptography."
+            )
+        try:
             payload = {k: v for k, v in manifest.items() if k != "signature"}
             raw = _api.json.dumps(
                 payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
             ).encode("utf-8")
             pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex.strip()))
             pub.verify(bytes.fromhex(sig_hex), raw)
-            return True
+            return True, ""
         except Exception:
-            return False
+            return False, "Подпись manifest.json не прошла проверку (Ed25519)."
 
     @classmethod
-    def _fetch_verified_manifest(cls, assets):
+    def _fetch_verified_manifest(cls, assets, expected_tag: str = ""):
         """Скачивает и проверяет manifest.json из релиза (allow_insecure=False).
         Если задан UPDATE_MANIFEST_PUBLIC_KEY — требует валидную подпись Ed25519.
+        Если задан expected_tag — сверяет manifest['version'] с тегом релиза
+        (защита от отката валидно подписанным старым манифестом).
         Возвращает (dict, "") или (None, текст_ошибки)."""
         man = next(
             (a for a in (assets or [])
@@ -178,26 +211,35 @@ class UnifiedWindowUpdatesMixin:
                                timeout=15, allow_insecure=False) as r:
                 data = _api.json.loads(r.read().decode("utf-8", "replace"))
         except Exception as e:
-            return None, f"Не удалось скачать manifest.json: {e}"
+            return None, f"Не удалось скачать manifest.json: {e}{cls._ssl_hint(e)}"
         if not isinstance(data, dict):
             return None, "Некорректный формат manifest.json."
         pub_key = (getattr(_api, "UPDATE_MANIFEST_PUBLIC_KEY", "") or "").strip()
-        if pub_key and not cls._verify_manifest_signature(data, pub_key):
-            return None, "Подпись manifest.json не прошла проверку (Ed25519)."
+        if pub_key:
+            sig_ok, sig_err = cls._verify_manifest_signature(data, pub_key)
+            if not sig_ok:
+                return None, sig_err
+        if expected_tag:
+            man_ver = str(data.get("version", "") or "").strip()
+            if not man_ver or _api.parse_version(man_ver) != _api.parse_version(expected_tag):
+                return None, (
+                    f"Версия в manifest.json ({man_ver or '—'}) не совпадает с "
+                    f"тегом релиза ({expected_tag})."
+                )
         return data, ""
 
     def _repair_bundled_tools(self):
-        """Ставит full-архив последнего релиза поверх программы: так
-        возвращаются bin (ffmpeg, ffprobe, yt-dlp) и models. Путь тот же, что
-        у автообновления: проверка sha256, распаковка, копирование, перезапуск."""
+        """Восстанавливает инструменты папки bin (ffmpeg, ffprobe, yt-dlp, deno).
+        Сначала ищет компактный bin-архив (BinHYX-v….zip) с bin_zip_sha в manifest;
+        если в релизе его нет — ставит full-архив последнего релиза."""
         if getattr(self, "_updating", False):
             self.log("Обновление уже идёт — дождитесь его окончания.")
             return
         if not getattr(_api.sys, "frozen", False):
             self.log("Починка доступна только в собранной программе (.exe). "
-                     "Положите ffmpeg.exe и ffprobe.exe в папку bin или в PATH.")
+                     "Положите ffmpeg.exe, ffprobe.exe, yt-dlp.exe и deno.exe в папку bin.")
             return
-        self.log("Ищу полную версию программы, чтобы вернуть ffmpeg…")
+        self.log("Ищу архив инструментов bin в последнем релизе…")
 
         def _run():
             try:
@@ -206,15 +248,32 @@ class UnifiedWindowUpdatesMixin:
                     self.log_signal.emit("Не нашёл на GitHub релиз с архивом программы.")
                     return
                 assets = rel.get("assets", [])
+                data, err = self._fetch_verified_manifest(assets, expected_tag=tag)
+                if data is None:
+                    self.log_signal.emit(
+                        f"Починка отменена: {err} Установка без проверки контрольной суммы запрещена.")
+                    return
+                bin_asset = next(
+                    (a for a in assets
+                     if str(a.get("name", "")).lower().startswith("binhyx")
+                     or str(a.get("name", "")).lower().endswith("-bin.zip")),
+                    None,
+                )
+                bin_sha = str(data.get("bin_zip_sha", "") or "").strip().lower()
+                if bin_asset is not None and self._is_valid_sha256(bin_sha):
+                    size = int(bin_asset.get("size", 0) or 0)
+                    if size:
+                        self.log_signal.emit(
+                            f"Архив bin {tag}: ~{size / 1024 / 1024:.0f} МБ (без моделей и кода).")
+                    self.repair_download_sig.emit(
+                        tag, bin_asset.get("browser_download_url", ""), bin_sha, "bin_only"
+                    )
+                    return
+
                 full = next((a for a in assets
                              if str(a.get("name", "")).lower().endswith("-full.zip")), None)
                 if full is None:
                     self.log_signal.emit(f"В релизе {tag} нет полного архива (…-full.zip).")
-                    return
-                data, err = self._fetch_verified_manifest(assets)
-                if data is None:
-                    self.log_signal.emit(
-                        f"Починка отменена: {err} Установка без проверки контрольной суммы запрещена.")
                     return
                 sha = str(data.get("full_sha", "") or "").strip().lower()
                 if not self._is_valid_sha256(sha):
@@ -224,19 +283,24 @@ class UnifiedWindowUpdatesMixin:
                 size = int(full.get("size", 0) or 0)
                 if size:
                     self.log_signal.emit(f"Полная версия {tag}: ~{size / 1024 / 1024:.0f} МБ.")
-                self.repair_download_sig.emit(tag, full.get("browser_download_url", ""), sha)
+                self.repair_download_sig.emit(
+                    tag, full.get("browser_download_url", ""), sha, "full"
+                )
             except Exception as e:
-                self.log_signal.emit(f"Не удалось найти полную версию: {e}")
+                self.log_signal.emit(
+                    f"Не удалось найти архив для починки: {e}{self._ssl_hint(e)}"
+                )
 
         _api.threading.Thread(target=_run, daemon=True).start()
 
-    def _on_repair_download_ready(self, version: str, url: str, sha: str):
-        """GUI-поток: найденный full-архив качаем обычным путём обновления."""
+    def _on_repair_download_ready(self, version: str, url: str, sha: str, mode: str = "full"):
+        """GUI-поток: найденный bin/full-архив качаем обычным путём обновления."""
         if not url or getattr(self, "_updating", False):
             return
         self._pending_update_url = url
         self._pending_update_version = version
         self._pending_update_sha = sha or ""
+        self._pending_update_mode = mode or "full"
         self._start_update_download(url)
 
     def _pick_update_asset(self, rel):
@@ -249,6 +313,7 @@ class UnifiedWindowUpdatesMixin:
         без них обновление отменяется.
         Возвращает (url, size_bytes, sha256, silent)."""
         assets = rel.get("assets", [])
+        rel_tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
 
         def by(pred):
             return next((a for a in assets if pred(str(a.get("name", "")).lower())), None)
@@ -260,10 +325,14 @@ class UnifiedWindowUpdatesMixin:
             return (n.startswith("updatehyx") or n.startswith("hyxupdate")
                     or n.endswith("-update.zip")
                     or n.endswith("-app.zip") or n == "app.zip")
-        update_asset = by(is_update)
-        full_asset   = by(lambda n: n.endswith(".zip") and not is_update(n))
 
-        man, err = self._fetch_verified_manifest(assets)
+        def is_bin_only(n):
+            return n.startswith("binhyx") or n.endswith("-bin.zip")
+
+        update_asset = by(is_update)
+        full_asset   = by(lambda n: n.endswith(".zip") and not is_update(n) and not is_bin_only(n))
+
+        man, err = self._fetch_verified_manifest(assets, expected_tag=rel_tag)
         if man is None:
             self.log_signal.emit(
                 f"Обновление отменено: {err} Установка без проверки контрольной суммы запрещена.")
@@ -333,6 +402,8 @@ class UnifiedWindowUpdatesMixin:
         self._pending_update_url = url
         self._pending_update_version = version
         self._pending_update_sha = sha or ""
+        self._pending_update_mode = "full"
+        self._ready_update_src = ""
         self._pending_update_changelog = changelog or ""
         self.update_banner_lbl.setText(
             f"Доступна новая версия {version} ({sz}). "
@@ -342,6 +413,12 @@ class UnifiedWindowUpdatesMixin:
 
     def _on_banner_update(self):
         self.update_banner.setVisible(False)
+        ready_src = getattr(self, "_ready_update_src", "") or ""
+        if ready_src and _api.os.path.isdir(ready_src):
+            self._ready_update_src = ""
+            self._updating = True
+            self._apply_update(ready_src)
+            return
         if self._pending_update_url:
             self._start_update_download(self._pending_update_url)
 
@@ -430,6 +507,7 @@ class UnifiedWindowUpdatesMixin:
                 _api.os.makedirs(extract_dir, exist_ok=True)
                 extract_real = _api.os.path.realpath(extract_dir)
                 import zipfile
+                expected_files = []
                 with zipfile.ZipFile(zip_path) as z:
                     for member in z.infolist():
                         target = _api.os.path.realpath(
@@ -441,17 +519,52 @@ class UnifiedWindowUpdatesMixin:
                             raise ValueError(
                                 f"Недопустимый путь в архиве обновления: {member.filename}"
                             )
+                        if not member.is_dir():
+                            expected_files.append((member.filename, target, member.file_size))
                     z.extractall(extract_dir)
 
-                src_root = self._find_exe_root(extract_dir)
-                if not src_root:
-                    self.log_signal.emit("Ошибка обновления: в архиве не найден "
-                                         f"{_api.APP_NAME}.exe.")
+                # Проверка целостности после распаковки: если антивирус отправил
+                # файлы (exe, pyd, dll, ffmpeg.exe и т.д.) в карантин — обнаружим
+                # это ДО копирования и не повредим рабочую установку.
+                missing_or_corrupt = []
+                for rel_name, target_path, exp_size in expected_files:
+                    if not _api.os.path.isfile(target_path):
+                        missing_or_corrupt.append(rel_name)
+                        continue
+                    try:
+                        if _api.os.path.getsize(target_path) != exp_size:
+                            missing_or_corrupt.append(rel_name)
+                    except OSError:
+                        missing_or_corrupt.append(rel_name)
+                if missing_or_corrupt:
+                    shown = ", ".join(missing_or_corrupt[:6])
+                    more = (f" и ещё {len(missing_or_corrupt) - 6}"
+                            if len(missing_or_corrupt) > 6 else "")
+                    self.log_signal.emit(
+                        f"Ошибка обновления: антивирус удалил или повредил "
+                        f"{len(missing_or_corrupt)} файлов после распаковки: "
+                        f"{shown}{more}. Добавьте папку программы и {tmp} "
+                        f"в исключения антивируса и повторите обновление."
+                    )
                     self._updating = False
                     return
+
+                mode = getattr(self, "_pending_update_mode", "full") or "full"
+                if mode == "bin_only":
+                    bin_sub = _api.os.path.join(extract_dir, "bin")
+                    src_root = extract_dir if _api.os.path.isdir(bin_sub) else extract_dir
+                else:
+                    src_root = self._find_exe_root(extract_dir)
+                    if not src_root:
+                        self.log_signal.emit(
+                            f"Ошибка обновления: после распаковки отсутствует "
+                            f"{_api.APP_NAME}.exe (вероятно, удалён антивирусом)."
+                        )
+                        self._updating = False
+                        return
                 self.update_ready_sig.emit(src_root)
             except Exception as e:
-                self.log_signal.emit(f"Ошибка обновления: {e}")
+                self.log_signal.emit(f"Ошибка обновления: {e}{self._ssl_hint(e)}")
                 self._updating = False
 
         _api.threading.Thread(target=_run, daemon=True).start()
@@ -466,11 +579,15 @@ class UnifiedWindowUpdatesMixin:
         return None
 
     def _check_previous_update_failure(self):
-        """Проверяет маркер провала прошлого обновления и чистит старую
-        задачу SIHYX_SelfUpdate_Launch, если она осталась от прошлых версий."""
+        """Проверяет маркер провала прошлого обновления. При успешном старте
+        новой версии (маркера нет) в фоне удаляет .sihyx_update_backup и
+        временные файлы %TEMP%\\sihyx_update (update.zip, extracted и др.),
+        а также старую задачу SIHYX_SelfUpdate_Launch."""
         upd_dir = _api.os.path.join(_api.tempfile.gettempdir(), "sihyx_update")
         fail_marker = _api.os.path.join(upd_dir, "update_failed.txt")
+        had_failure = False
         if _api.os.path.isfile(fail_marker):
+            had_failure = True
             try:
                 with open(fail_marker, "r", encoding="utf-8", errors="replace") as f:
                     msg = f.read().strip()
@@ -487,290 +604,245 @@ class UnifiedWindowUpdatesMixin:
                     msgbox_warning(
                         self,
                         "Ошибка обновления",
-                        "Не удалось установить обновление — файлы программы "
-                        "были заняты, выполнен откат к предыдущей версии.\n\n"
-                        + msg,
+                        "Не удалось установить обновление — выполнен откат к "
+                        "предыдущей версии.\n\n" + msg,
                     )
                 except Exception:
                     pass
-        if _api.IS_WIN:
-            def _cleanup_stale_launch_task():
+
+        def _cleanup_post_update():
+            if not had_failure and not getattr(self, "_updating", False):
+                # Удаляем резервную копию прошлой версии после первого успешного старта.
+                if getattr(_api.sys, "frozen", False):
+                    app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
+                    backup_dir = _api.os.path.join(app_dir, ".sihyx_update_backup")
+                    if _api.os.path.isdir(backup_dir):
+                        _api.shutil.rmtree(backup_dir, ignore_errors=True)
+                # Удаляем тяжёлый мусор обновления из %TEMP%\sihyx_update (update.zip,
+                # extracted\ и служебные файлы), чтобы не держать неподписанные копии exe/DLL.
+                if _api.os.path.isdir(upd_dir):
+                    for name in (
+                        "update.zip", "extracted", "update_job.json",
+                        "updater.xml", "relaunch.xml", "updater.lock",
+                        "apply_update.ps1", "run_updater.js", "run_updater.cmd",
+                        "register.cmd", "register_console.cmd",
+                    ):
+                        p = _api.os.path.join(upd_dir, name)
+                        try:
+                            if _api.os.path.isdir(p):
+                                _api.shutil.rmtree(p, ignore_errors=True)
+                            elif _api.os.path.exists(p):
+                                _api.os.remove(p)
+                        except Exception:
+                            pass
+            if _api.IS_WIN:
                 try:
                     flags = getattr(_api.subprocess, "CREATE_NO_WINDOW", 0)
-                    _api.subprocess.run(
-                        ["schtasks", "/Delete", "/TN", "SIHYX_SelfUpdate_Launch", "/F"],
-                        creationflags=flags,
-                        stdout=_api.subprocess.DEVNULL,
-                        stderr=_api.subprocess.DEVNULL,
-                        timeout=10,
-                    )
+                    for tn in ("SIHYX_SelfUpdate_Launch", "SIHYX_SelfUpdate"):
+                        _api.subprocess.run(
+                            ["schtasks", "/Delete", "/TN", tn, "/F"],
+                            creationflags=flags,
+                            stdout=_api.subprocess.DEVNULL,
+                            stderr=_api.subprocess.DEVNULL,
+                            timeout=10,
+                        )
                 except Exception:
                     pass
-            _api.threading.Thread(target=_cleanup_stale_launch_task, daemon=True).start()
+
+        _api.threading.Thread(
+            target=_cleanup_post_update, name="sihyx-update-cleanup", daemon=True
+        ).start()
 
     def _apply_update(self, src_root: str):
-        """Готовит апдейтер и запускает его ВНЕ job-объекта программы через
-        Планировщик задач, затем закрывает программу. В Win Sandbox/жёстких
-        лаунчерах обычный detached-процесс убивается job'ом при выходе родителя
-        (апдейтер не стартовал — не было даже update_log.txt). Планировщик
-        исполняет задачу в своей сессии-службе, job родителя на неё не влияет.
-        Лог апдейтера: %TEMP%\\sihyx_update\\update_log.txt."""
+        """Проверяет активные задачи, готовит update_job.json и в фоновом
+        потоке запускает нативный апдейтер (`SI-HYX.exe --apply-update`)
+        вне job-объекта программы через Планировщик задач (UTF-16 XML) с
+        фолбэком на прямой detached-запуск."""
         try:
+            # Перед закрытием программы спрашиваем, если идут активные задачи.
+            active = self._active_task_labels()
+            if active:
+                choice = _api.msgbox_actions(
+                    self,
+                    "Активные задачи",
+                    f"Обновление готово к установке, но сейчас выполняются задачи: "
+                    f"{', '.join(active)}.\n\n"
+                    "Прервать их и установить обновление сейчас?",
+                    ["Установить сейчас", "Отложить"],
+                )
+                if choice != "Установить сейчас":
+                    self._updating = False
+                    self._ready_update_src = src_root
+                    self.log("Установка обновления отложена из-за активных задач. "
+                             "Нажмите «Обновить» на плашке, когда задачи завершатся.")
+                    try:
+                        self.update_banner_lbl.setText(
+                            "Обновление скачано и готово к установке. Нажмите «Обновить», "
+                            "когда активные задачи завершатся."
+                        )
+                        self.update_banner.setVisible(True)
+                    except Exception:
+                        pass
+                    return
+
             app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
             exe_path = _api.os.path.abspath(_api.sys.executable)
             upd_dir = _api.os.path.join(_api.tempfile.gettempdir(), "sihyx_update")
             _api.os.makedirs(upd_dir, exist_ok=True)
-            ps_path = _api.os.path.join(upd_dir, "apply_update.ps1")
-            cmd_path = _api.os.path.join(upd_dir, "run_updater.cmd")
-            js_path = _api.os.path.join(upd_dir, "run_updater.js")
             log_path = _api.os.path.join(upd_dir, "update_log.txt")
             lock_path = _api.os.path.join(upd_dir, "updater.lock")
             fail_marker = _api.os.path.join(upd_dir, "update_failed.txt")
             launch_xml = _api.os.path.join(upd_dir, "relaunch.xml")
+            updater_xml = _api.os.path.join(upd_dir, "updater.xml")
+            job_path = _api.os.path.join(upd_dir, "update_job.json")
             backup_dir = _api.os.path.join(app_dir, ".sihyx_update_backup")
-            for _p in (log_path, lock_path, fail_marker, launch_xml):
+            for _p in (log_path, lock_path, fail_marker, launch_xml, updater_xml):
                 try:
-                    if _api.os.path.exists(_p): _api.os.remove(_p)
-                except Exception: pass
-
-            def q(s):  # безопасная одинарно-кавыченная строка PowerShell
-                return "'" + str(s).replace("'", "''") + "'"
+                    if _api.os.path.exists(_p):
+                        _api.os.remove(_p)
+                except Exception:
+                    pass
 
             task_name = "SIHYX_SelfUpdate"
             launch_task = task_name + "_Launch"
-            register_path = _api.os.path.join(upd_dir, "register.cmd")
-            register_console_path = _api.os.path.join(upd_dir, "register_console.cmd")
             leaf = _api.os.path.basename(exe_path)
-            src_exe = _api.os.path.join(src_root, leaf)
-            st = _api.time.strftime("%H:%M", _api.time.localtime(_api.time.time() + 120))
-
-            # Параметры «зашиты» в скрипт (а не через -args) — запускается и
-            # Планировщиком, и напрямую, в полном Юникоде (utf-8-sig).
-            hdr = (
-                "$AppPid=" + str(int(_api.os.getpid())) + "\n"
-                "$Src=" + q(src_root) + "\n"
-                "$Dst=" + q(app_dir) + "\n"
-                "$Exe=" + q(exe_path) + "\n"
-                "$SrcExe=" + q(src_exe) + "\n"
-                "$Leaf=" + q(leaf) + "\n"
-                "$Backup=" + q(backup_dir) + "\n"
-                "$Log=" + q(log_path) + "\n"
-                "$Lock=" + q(lock_path) + "\n"
-                "$FailMarker=" + q(fail_marker) + "\n"
-                "$TaskName=" + q(task_name) + "\n"
-                "$LaunchTask=" + q(launch_task) + "\n"
-                "$LaunchXml=" + q(launch_xml) + "\n"
-            )
-            body = (
-                "$ErrorActionPreference='SilentlyContinue'\n"
-                "function W($m){ \"$([DateTime]::Now.ToString('HH:mm:ss')) $m\" | "
-                "Out-File -FilePath $Log -Append -Encoding utf8 }\n"
-                # защита от двойного запуска (ручной /Run + срабатывание по времени)
-                "if(Test-Path $Lock){ exit }\n"
-                "New-Item -ItemType File -Path $Lock -Force | Out-Null\n"
-                "W 'Updater started.'\n"
-                "W \"AppPid=$AppPid\"; W \"Src=$Src\"; W \"Dst=$Dst\"; W \"Exe=$Exe\"\n"
-                "# 1) Ждём выхода процесса программы (до ~30 сек)\n"
-                "for($i=0; $i -lt 30; $i++){ if(-not (Get-Process -Id $AppPid -ErrorAction SilentlyContinue)){ break }; Start-Sleep -Milliseconds 1000 }\n"
-                "# 2) Ждём, пока .exe реально освободится\n"
-                "$free=$false\n"
-                "if(-not (Test-Path $Exe)){ $free=$true }\n"
-                "for($i=0; ($i -lt 60) -and (-not $free); $i++){ try { $fs=[System.IO.File]::Open($Exe,'Open','ReadWrite','None'); $fs.Close(); $free=$true; break } catch { Start-Sleep -Milliseconds 500 } }\n"
-                "W \"Exe free=$free\"\n"
-                "Start-Sleep -Milliseconds 500\n"
-                "# 3) Резервная копия текущей версии (exe + _internal) на случай отката\n"
-                "$hasBackup=$false\n"
-                "try {\n"
-                "  if(Test-Path $Backup){ Remove-Item $Backup -Recurse -Force -ErrorAction SilentlyContinue }\n"
-                "  New-Item -ItemType Directory -Path $Backup -Force | Out-Null\n"
-                "  if(Test-Path $Exe){ Copy-Item $Exe (Join-Path $Backup $Leaf) -Force }\n"
-                "  $dstInt = Join-Path $Dst '_internal'\n"
-                "  if(Test-Path $dstInt){ robocopy $dstInt (Join-Path $Backup '_internal') /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if($LASTEXITCODE -lt 8){ $hasBackup=$true } } else { $hasBackup=$true }\n"
-                "  W \"Backup ready=$hasBackup\"\n"
-                "} catch { W \"Backup error: $_\" }\n"
-                "# 4) Копируем новую версию: корень (/E, не трогаем bin/models/польз. файлы)\n"
-                "#    и _internal (/MIR — удаляем устаревшие файлы прошлой сборки).\n"
-                "$ok=$false\n"
-                "$srcInt = Join-Path $Src '_internal'\n"
-                "$dstInt = Join-Path $Dst '_internal'\n"
-                "for($try=1; $try -le 12; $try++){\n"
-                "  robocopy $Src $Dst /E /IS /IT /XD _internal .sihyx_update_backup /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\n"
-                "  $rc1=$LASTEXITCODE\n"
-                "  $rc2=0\n"
-                "  if(Test-Path $srcInt){\n"
-                "    robocopy $srcInt $dstInt /MIR /IS /IT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\n"
-                "    $rc2=$LASTEXITCODE\n"
-                "  }\n"
-                "  W \"robocopy try $try rc_root=$rc1 rc_internal=$rc2\"\n"
-                "  if(($rc1 -lt 8) -and ($rc2 -lt 8)){ $ok=$true; break }\n"
-                "  Start-Sleep -Seconds 2\n"
-                "}\n"
-                "if($ok){\n"
-                "  W 'Copy OK.'\n"
-                "  if(Test-Path $Backup){ Remove-Item $Backup -Recurse -Force -ErrorAction SilentlyContinue }\n"
-                "  if(Test-Path $FailMarker){ Remove-Item $FailMarker -Force -ErrorAction SilentlyContinue }\n"
-                "} else {\n"
-                "  W 'Copy FAILED (robocopy rc>=8). Rolling back...'\n"
-                "  if($hasBackup){\n"
-                "    try {\n"
-                "      $bakExe = Join-Path $Backup $Leaf\n"
-                "      if(Test-Path $bakExe){ Copy-Item $bakExe $Exe -Force }\n"
-                "      $bakInt = Join-Path $Backup '_internal'\n"
-                "      if(Test-Path $bakInt){ robocopy $bakInt $dstInt /MIR /IS /IT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null }\n"
-                "      W 'Rollback finished.'\n"
-                "    } catch { W \"Rollback error: $_\" }\n"
-                "    Remove-Item $Backup -Recurse -Force -ErrorAction SilentlyContinue\n"
-                "  }\n"
-                "  \"Не удалось скопировать файлы обновления (robocopy rc>=8). Лог: $Log\" | Out-File -FilePath $FailMarker -Encoding utf8\n"
-                "}\n"
-                "# 5) Перезапуск ОТДЕЛЬНОЙ задачей через UTF-16 XML (работает на любых\n"
-                "#    кириллических путях и пробелах, без триггера по времени, задача\n"
-                "#    сразу удаляется после запуска).\n"
-                "$TargetExe = if(Test-Path $Exe){ $Exe } else { $SrcExe }\n"
-                "try {\n"
-                "  $EscExe = [System.Security.SecurityElement]::Escape($TargetExe)\n"
-                "  $EscDir = [System.Security.SecurityElement]::Escape($Dst)\n"
-                "  $Xml = \"<?xml version=`\"1.0`\" encoding=`\"UTF-16`\"?>`r`n\" +\n"
-                "    \"<Task version=`\"1.2`\" xmlns=`\"http://schemas.microsoft.com/windows/2004/02/mit/task`\">`r`n\" +\n"
-                "    \"  <Triggers />`r`n\" +\n"
-                "    \"  <Principals><Principal id=`\"Author`\"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>`r`n\" +\n"
-                "    \"  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled></Settings>`r`n\" +\n"
-                "    \"  <Actions Context=`\"Author`\"><Exec><Command>$EscExe</Command><WorkingDirectory>$EscDir</WorkingDirectory></Exec></Actions>`r`n\" +\n"
-                "    \"</Task>\"\n"
-                "  [System.IO.File]::WriteAllText($LaunchXml, $Xml, [System.Text.Encoding]::Unicode)\n"
-                "  schtasks /Create /F /TN $LaunchTask /XML $LaunchXml | Out-Null\n"
-                "  if($LASTEXITCODE -eq 0){\n"
-                "    schtasks /Run /TN $LaunchTask | Out-Null\n"
-                "    W 'Relaunch task triggered.'\n"
-                "    Start-Sleep -Seconds 2\n"
-                "    schtasks /Delete /TN $LaunchTask /F | Out-Null\n"
-                "  } else {\n"
-                "    W 'Relaunch XML task create failed; fallback Start-Process.'\n"
-                "    Start-Process -FilePath $TargetExe -WorkingDirectory $Dst\n"
-                "  }\n"
-                "} catch { W \"Relaunch failed: $_\"; try { Start-Process -FilePath $TargetExe -WorkingDirectory $Dst } catch {} }\n"
-                "W 'Done.'\n"
-                "Remove-Item $Lock -Force -ErrorAction SilentlyContinue\n"
-                "Remove-Item $LaunchXml -Force -ErrorAction SilentlyContinue\n"
-                "schtasks /Delete /TN $LaunchTask /F | Out-Null\n"
-                "schtasks /Delete /TN $TaskName /F | Out-Null\n"
-            )
-            with open(ps_path, "w", encoding="utf-8-sig") as f:
-                f.write(hdr + body)
-            # run_updater.js — действие задачи-апдейтера. Задача с /RL LIMITED
-            # идёт в сеансе пользователя, и консольное действие (cmd, powershell)
-            # показывало окно: -WindowStyle Hidden прячет его только после
-            # старта PowerShell — окно мелькало. wscript — оконная программа без
-            # консоли, PowerShell она запускает уже скрытым (0) и ждёт его (true):
-            # Планировщик снимает дерево процессов завершившейся задачи.
-            # JScript, а не VBScript: VBScript Windows убирает. ps1 — рядом.
-            with open(js_path, "w", encoding="ascii", errors="replace") as f:
-                f.write('var sh = new ActiveXObject("WScript.Shell");\r\n'
-                        'var dir = WScript.ScriptFullName.replace(/[^\\\\]+$/, "");\r\n'
-                        'WScript.Quit(sh.Run("powershell -NoProfile -ExecutionPolicy '
-                        'Bypass -WindowStyle Hidden -File \\"" + dir + '
-                        '"apply_update.ps1\\"", 0, true));\r\n')
-            # run_updater.cmd — запасное действие, если Windows Script Host
-            # выключен политикой (окно консоли мелькнёт, но обновление пройдёт).
-            with open(cmd_path, "w", encoding="ascii", errors="replace") as f:
-                f.write("@echo off\r\n"
-                        "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden "
-                        "-File \"%~dp0apply_update.ps1\"\r\n")
-            # register.cmd — регистрирует и запускает задачу-апдейтер (form2-кавычки).
-            # Пути — через %~dp0 (папка самого .cmd): cmd подставляет их в
-            # Юникоде, а записанные в ascii-файл пути с кириллицей портились.
-            def register_script(action):
-                return ("@echo off\r\n"
-                        'schtasks /Create /F /TN "' + task_name + '" /TR "' + action + '" '
-                        '/SC ONCE /ST ' + st + ' /RL LIMITED >nul 2>&1\r\n'
-                        'schtasks /Run /TN "' + task_name + '" >nul 2>&1\r\n')
-
-            with open(register_path, "w", encoding="ascii", errors="replace") as f:
-                f.write(register_script(
-                    '\\"%SystemRoot%\\System32\\wscript.exe\\" //B //NoLogo '
-                    '\\"%~dp0run_updater.js\\"'))
-            with open(register_console_path, "w", encoding="ascii", errors="replace") as f:
-                f.write(register_script('\\"%~dp0run_updater.cmd\\"'))
-
-            if not self._spawn_updater(task_name, register_path, register_console_path,
-                                       ps_path, log_path):
+            mode = getattr(self, "_pending_update_mode", "full") or "full"
+            runner_exe = exe_path if mode == "bin_only" else _api.os.path.join(src_root, leaf)
+            if not _api.os.path.isfile(runner_exe):
                 self._updating = False
-                self.log("Не удалось запустить апдейтер. Обновите вручную из папки: " + src_root)
+                self.log(
+                    f"Не удалось запустить апдейтер: отсутствует {runner_exe}. "
+                    f"Скопируйте файлы вручную из папки: {src_root}"
+                )
                 return
 
-            self.log(f"Обновление готово. Перезапуск… (лог: {log_path})")
-            # Корректно останавливаем все вкладки/воркеры/серверы и синхронно
-            # сбрасываем настройки, затем гарантированно завершаем процесс,
-            # чтобы robocopy не упёрся в залоченные файлы.
-            try:
-                self._shutdown_components()
-            except Exception:
-                pass
-            _api.QTimer.singleShot(500, lambda: _api.os._exit(0))
+            job = {
+                "app_pid": int(_api.os.getpid()),
+                "src_root": src_root,
+                "dst_dir": app_dir,
+                "app_exe": exe_path,
+                "backup_dir": backup_dir,
+                "log_path": log_path,
+                "lock_path": lock_path,
+                "fail_marker": fail_marker,
+                "task_name": task_name,
+                "launch_task": launch_task,
+                "launch_xml": launch_xml,
+                "mode": mode,
+            }
+            with open(job_path, "w", encoding="utf-8") as f:
+                _api.json.dump(job, f, ensure_ascii=False, indent=2)
+
+            self.log("Запускаю апдейтер…")
+
+            def _spawn_thread():
+                ok = self._spawn_updater(
+                    task_name, updater_xml, runner_exe, job_path, log_path
+                )
+                try:
+                    self.update_spawn_done_sig.emit(bool(ok), log_path, src_root)
+                except Exception:
+                    pass
+
+            _api.threading.Thread(
+                target=_spawn_thread, name="sihyx-updater-spawn", daemon=True
+            ).start()
         except Exception as e:
             self._updating = False
             self.log(f"Ошибка применения обновления: {e}")
 
-    def _spawn_updater(self, task_name, register_cmd, register_console_cmd,
-                       ps_path, log_path):
-        """Запускает апдейтер ВНЕ job-объекта программы. Основной путь —
-        Планировщик задач через register.cmd (служба исполняет задачу в своей
-        сессии, job родителя на неё не влияет — работает даже в Win Sandbox).
-        Задача запускает PowerShell через wscript без окна консоли; если
-        апдейтер так и не начал лог (Windows Script Host выключен политикой) —
-        та же задача с действием-cmd (register_console_cmd), окно мелькнёт.
-        Фолбэк — обычный detached Popen (+breakaway) для машин без жёсткого job."""
-        flags = getattr(_api.subprocess, "CREATE_NO_WINDOW", 0)
+    def _on_updater_spawned(self, ok: bool, log_path: str, src_root: str):
+        """GUI-поток: завершает программу ТОЛЬКО если апдейтер подтвердил старт."""
+        if not ok:
+            self._updating = False
+            msg = (
+                "Не удалось подтвердить запуск апдейтера — программа НЕ закрыта.\n\n"
+                f"Вы можете скопировать файлы обновления вручную из папки:\n{src_root}\n\n"
+                "Если проблема повторяется, добавьте папку программы и %TEMP%\\sihyx_update "
+                "в исключения антивируса."
+            )
+            self.log(msg.replace("\n\n", " ").replace("\n", " "))
+            try:
+                from msgbox import msgbox_warning
+                msgbox_warning(self, "Не удалось запустить апдейтер", msg)
+            except Exception:
+                pass
+            return
 
-        def run_task(register):
-            # encoding задан явно, как и везде в проекте: без него Python берёт
-            # кодировку системной локали (cp1251 на русской Windows, cp1252 на
-            # английской) — поведение зависело бы от языка системы пользователя.
-            # Вывод здесь не разбирается, важен только returncode; если он всё
-            # же понадобится — учесть, что cmd/schtasks пишут в OEM-кодировку
-            # консоли, и errors="replace" превратит кириллицу в «?».
-            _api.subprocess.run(["cmd", "/c", register], creationflags=flags,
-                           capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=30)
-            chk = _api.subprocess.run(["schtasks", "/Query", "/TN", task_name],
-                                 creationflags=flags, capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", timeout=15)
-            return chk.returncode == 0
+        self.log(f"Обновление готово. Перезапуск… (лог: {log_path})")
+        try:
+            self._shutdown_components()
+        except Exception:
+            pass
+        _api.QTimer.singleShot(500, lambda: _api.os._exit(0))
 
-        def updater_started(wait_s):
-            # Первая строка лога («Updater started.») пишется сразу, ещё до
-            # ожидания выхода программы.
+    def _spawn_updater(self, task_name, updater_xml, runner_exe, job_path, log_path):
+        """Запускает оконный нативный апдейтер (`runner_exe --apply-update job_path`)
+        ВНЕ job-объекта программы (вызывается из фонового потока).
+        1) Планировщик задач по UTF-16 XML (без wscript/powershell/.cmd/.ps1) + ожидание лога 6 с.
+        2) При неудаче регистрации ИЛИ отсутствии лога — прямой detached Popen (+breakaway)
+           + повторное ожидание лога 6 с.
+        3) Возвращает True ТОЛЬКО если апдейтер реально создал log_path."""
+        from si_hyx_parts.main.self_updater import register_and_run_task
+
+        def updater_started(wait_s: float) -> bool:
             deadline = _api.time.monotonic() + wait_s
             while _api.time.monotonic() < deadline:
                 if _api.os.path.exists(log_path):
                     return True
-                _api.time.sleep(0.1)
+                _api.time.sleep(0.15)
             return _api.os.path.exists(log_path)
 
-        # 1) Планировщик задач (register.cmd сам делает /Create и /Run)
-        try:
-            if run_task(register_cmd):
-                if not updater_started(6.0):
-                    self.log("Апдейтер через wscript не стартовал — запускаю через cmd.")
-                    run_task(register_console_cmd)
-                self.log("Апдейтер запущен через Планировщик задач (вне job-объекта).")
-                return True
-            self.log("Планировщик: задача не зарегистрирована — пробую прямой запуск.")
-        except Exception as e:
-            self.log(f"Планировщик задач недоступен ({e}); пробую прямой запуск.")
-        # 2) Фолбэк: detached Popen (+breakaway) — для обычных машин без жёсткого job
+        # 1) Планировщик задач через UTF-16 XML
+        if _api.IS_WIN:
+            try:
+                args_str = f'--apply-update "{job_path}"'
+                work_dir = _api.os.path.dirname(runner_exe)
+                if register_and_run_task(
+                    task_name, updater_xml, runner_exe,
+                    arguments=args_str, working_dir=work_dir,
+                ):
+                    if updater_started(6.0):
+                        self.log_signal.emit(
+                            "Апдейтер запущен через Планировщик задач (вне job-объекта)."
+                        )
+                        return True
+                    self.log_signal.emit(
+                        "Апдейтер через Планировщик не создал лог за 6 с — пробую прямой запуск."
+                    )
+                else:
+                    self.log_signal.emit(
+                        "Планировщик: задача не зарегистрирована — пробую прямой запуск."
+                    )
+            except Exception as e:
+                self.log_signal.emit(
+                    f"Планировщик задач недоступен ({e}); пробую прямой запуск."
+                )
+
+        # 2) Фолбэк: прямой detached Popen (+breakaway) + обязательная проверка лога
         try:
             DETACHED = getattr(_api.subprocess, "DETACHED_PROCESS", 0)
             NEWGRP = getattr(_api.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             BREAKAWAY = getattr(_api.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
-            args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-WindowStyle", "Hidden", "-File", ps_path]
+            args = [runner_exe, "--apply-update", job_path]
+            work_dir = _api.os.path.dirname(runner_exe)
             try:
-                _api.subprocess.Popen(args, creationflags=DETACHED | NEWGRP | BREAKAWAY, close_fds=True)
+                _api.subprocess.Popen(
+                    args, cwd=work_dir,
+                    creationflags=DETACHED | NEWGRP | BREAKAWAY, close_fds=True,
+                )
             except OSError:
-                _api.subprocess.Popen(args, creationflags=DETACHED | NEWGRP, close_fds=True)
-            self.log("Апдейтер запущен напрямую (detached).")
-            return True
+                _api.subprocess.Popen(
+                    args, cwd=work_dir,
+                    creationflags=DETACHED | NEWGRP, close_fds=True,
+                )
+            if updater_started(6.0):
+                self.log_signal.emit("Апдейтер запущен напрямую (detached).")
+                return True
+            self.log_signal.emit(
+                "Прямой запуск апдейтера не подтвердился (лог не появился за 6 с)."
+            )
+            return False
         except Exception as e:
-            self.log(f"Не удалось запустить апдейтер: {e}")
+            self.log_signal.emit(f"Не удалось запустить апдейтер напрямую: {e}")
             return False

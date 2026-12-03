@@ -56,6 +56,37 @@ check_ffmpeg.__module__ = _api.__name__
 _api.check_ffmpeg = check_ffmpeg
 
 
+REQUIRED_BIN_TOOLS = ("ffmpeg", "ffprobe", "yt-dlp", "deno")
+
+
+def bin_tools_problem():
+    """Единая проверка инструментов в папке bin при старте.
+    "" — всё на месте и ffmpeg запускается;
+    иначе строка-причина:
+      • "missing" / "blocked: ..." / "exit: ..." / "error: ..." — проблема с ffmpeg;
+      • "missing_tools: yt-dlp.exe, deno.exe" — ffmpeg работает, но в собранной
+        программе отсутствуют остальные обязательные инструменты bin."""
+    prob = ffmpeg_problem()
+    if prob:
+        return prob
+    if not getattr(_api.sys, "frozen", False):
+        return ""
+    app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
+    bin_dir = _api.os.path.join(app_dir, "bin")
+    ext = ".exe" if _api.IS_WIN else ""
+    missing = []
+    for tool in REQUIRED_BIN_TOOLS:
+        name = tool + ext
+        if not _api.os.path.isfile(_api.os.path.join(bin_dir, name)):
+            missing.append(name)
+    if missing:
+        return "missing_tools: " + ", ".join(missing)
+    return ""
+
+bin_tools_problem.__module__ = _api.__name__
+_api.bin_tools_problem = bin_tools_problem
+
+
 def overlay_chroma_format(pix_fmt):
     """Значение опции `format=` фильтра overlay под формат ИСХОДНИКА.
 

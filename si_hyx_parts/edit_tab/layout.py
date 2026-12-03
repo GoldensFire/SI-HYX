@@ -869,12 +869,29 @@ class EditTabLayoutMixin:
         _sep()
         self.btn_proj_add = _tbtn('fa5s.plus', "Добавить файл в конец проекта\n"
                                   "(или перетащите файл на таймлайн)", self.project_add_file)
+        self.btn_proj_shape = _tbtn('fa5s.shapes',
+                                    "Добавить фигуру (плашку над видео с надписью, "
+                                    "квадрат, круг…)", lambda: None)
+        shape_menu = _api.QMenu(self.btn_proj_shape)
+        shape_menu.addAction("Плашка над видео с надписью…",
+                             lambda: self.project_add_shape("rect", "above"))
+        shape_menu.addSeparator()
+        shape_menu.addAction("Прямоугольник…", lambda: self.project_add_shape("rect", "top"))
+        shape_menu.addAction("Скруглённый прямоугольник…",
+                             lambda: self.project_add_shape("rounded", "center"))
+        shape_menu.addAction("Квадрат…", lambda: self.project_add_shape("square", "center"))
+        shape_menu.addAction("Круг…", lambda: self.project_add_shape("circle", "center"))
+        shape_menu.addAction("Эллипс…", lambda: self.project_add_shape("ellipse", "center"))
+        self.btn_proj_shape.setMenu(shape_menu)
+        self.btn_proj_shape.setStyleSheet(self.btn_proj_shape.styleSheet()
+                                          + "QPushButton::menu-indicator { width: 0; }")
         self.btn_proj_fit = _tbtn('fa5s.expand-arrows-alt', "Весь проект в окне",
                                   lambda: self.project_timeline.zoom_to_fit())
         # Эффекты и текст проекта просмотр показывает всегда (project_fx).
         self.btn_proj_more = _tbtn('fa5s.ellipsis-h', "Ещё", lambda: None)
         more = _api.QMenu(self.btn_proj_more)
         more.addAction("Добавить файл в проект…", self.project_add_file)
+        more.addAction("Добавить фигуру…", lambda: self.project_add_shape("rect", "above"))
         more.addAction("Добавить текст у плейхеда…", self.project_text_add)
         more.addSeparator()
         more.addAction("Открыть проект…", self.project_open_dialog)
@@ -1154,7 +1171,8 @@ class EditTabLayoutMixin:
         if isinstance(self.video_widget, _api.VideoCanvas):
             self.video_widget.boundaryReached.connect(self._on_play_boundary)
             # Кадрирование завершено кнопкой на холсте — снимаем чек с «Кадрировать».
-            self.video_widget.cropApplied.connect(self._on_crop_applied)
+            self.video_widget.cropApplied.connect(
+            lambda: self._on_crop_applied(self.video_widget))
             self.video_widget.cropCancelled.connect(self._on_crop_cancelled)
             self.video_widget.overlaysChanged.connect(self._on_overlays_changed)
             self.video_widget.overlaySelected.connect(self._on_overlay_picked)

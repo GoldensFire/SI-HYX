@@ -2,6 +2,7 @@
 # SI-HYX — Copyright (C) 2026 GoldensFire; GNU GPL v3 or later.
 # See LICENSE and the public module for attribution and API.
 """Преобразования numpy ↔ QImage и загрузка альфы картинки. Public namespace: photo_tab."""
+import io
 import photo_tab as _api
 
 
@@ -30,6 +31,28 @@ def qimage_to_np_bgr(img):
 
 qimage_to_np_bgr.__module__ = _api.__name__
 _api.qimage_to_np_bgr = qimage_to_np_bgr
+
+
+def qimage_to_np_alpha(img):
+    """QImage → BGRA uint8 (H, W, 4), если в картинке реально есть прозрачные
+    пиксели, иначе BGR uint8 (H, W, 3). Удобно для буфера обмена: скриншоты
+    Windows приходят в RGB32/ARGB32 с полностью непрозрачной альфой — не плодим
+    лишний альфа-канал (и шахматку), но сохраняем прозрачность у скопированных PNG."""
+    if img.hasAlphaChannel():
+        rgba_img = img.convertToFormat(_api.QtGuiImage.Format.Format_RGBA8888)
+        w, h = rgba_img.width(), rgba_img.height()
+        bpl = rgba_img.bytesPerLine()
+        ptr = rgba_img.constBits(); ptr.setsize(bpl * h)
+        buf = _api._np.frombuffer(ptr, _api._np.uint8).reshape(h, bpl)
+        rgba = buf[:, :w * 4].reshape(h, w, 4)
+        if (rgba[:, :, 3] < 255).any():
+            return _api._np.ascontiguousarray(rgba[:, :, [2, 1, 0, 3]])  # RGBA → BGRA
+        return _api._np.ascontiguousarray(rgba[:, :, [2, 1, 0]])        # RGBA → BGR
+    return qimage_to_np_bgr(img)
+
+
+qimage_to_np_alpha.__module__ = _api.__name__
+_api.qimage_to_np_alpha = qimage_to_np_alpha
 
 def np_bgra_to_qimage(arr):
     """BGRA uint8 (H, W, 4) → QImage (Format_RGBA8888) с альфа-каналом.
@@ -83,3 +106,40 @@ def _load_image_alpha(path: str):
 
 _load_image_alpha.__module__ = _api.__name__
 _api._load_image_alpha = _load_image_alpha
+
+
+def _load_image_alpha_bytes(raw: bytes):
+    """Декодирует байты изображения (напр. PNG из буфера обмена) с сохранением
+    реальной прозрачности. Возвращает BGRA (4ch), BGR (3ch) или None."""
+    if not raw or _api._np is None:
+        return None
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as pil:
+            pil.load()
+            has_alpha = (pil.mode in ('RGBA', 'LA', 'PA', 'La')
+                         or (pil.mode in ('P', 'PA') and 'transparency' in pil.info)
+                         or 'transparency' in pil.info)
+            if has_alpha:
+                rgba = _api._np.asarray(pil.convert('RGBA'), dtype=_api._np.uint8)
+                if (rgba[:, :, 3] < 255).any():
+                    return _api._np.ascontiguousarray(rgba[:, :, [2, 1, 0, 3]])
+                return _api._np.ascontiguousarray(rgba[:, :, [2, 1, 0]])
+            rgb = _api._np.asarray(pil.convert('RGB'), dtype=_api._np.uint8)
+            return _api._np.ascontiguousarray(rgb[:, :, ::-1])
+    except Exception:
+        pass
+    if _api._cv2 is not None:
+        buf = _api._np.frombuffer(raw, dtype=_api._np.uint8)
+        img = _api._cv2.imdecode(buf, _api._cv2.IMREAD_UNCHANGED) if buf.size else None
+        if img is not None:
+            if img.ndim == 2:
+                img = _api._cv2.cvtColor(img, _api._cv2.COLOR_GRAY2BGR)
+            elif img.ndim == 3 and img.shape[2] == 4 and not (img[:, :, 3] < 255).any():
+                img = img[:, :, :3]
+            return _api._np.ascontiguousarray(img)
+    return None
+
+
+_load_image_alpha_bytes.__module__ = _api.__name__
+_api._load_image_alpha_bytes = _load_image_alpha_bytes

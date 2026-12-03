@@ -490,6 +490,8 @@ from si_hyx_parts.animepack_upgrade.question_cleanup import (
 )
 from si_hyx_parts.animepack_upgrade.media_jobs import (
     run_hidden,
+    run_hidden_progress,
+    parse_probe_duration,
     parse_probe_kbps,
     parse_probe_codec,
     _MediaPlan,
@@ -497,6 +499,7 @@ from si_hyx_parts.animepack_upgrade.media_jobs import (
     _PosterJob,
     _drop,
 )
+from si_hyx_parts.animepack_upgrade.upgrade_progress import UpgradeProgress
 from si_hyx_parts.animepack_upgrade.generator_answer import (
     whole_exact,
     card_year,

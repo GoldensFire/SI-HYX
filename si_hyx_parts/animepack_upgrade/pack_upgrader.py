@@ -18,13 +18,16 @@ class PackUpgrader:
                  log: _api.Optional[_api.Callable[[str], None]] = None,
                  progress: _api.Optional[_api.Callable[[int, int, str], None]] = None,
                  should_stop: _api.Optional[_api.Callable[[], bool]] = None,
-                 api=None):
+                 api=None,
+                 save_on_stop=True):
         self.path = str(path or "")
         self.s = s
         self._log = log or (lambda _m: None)
         self._progress = progress or (lambda _d, _t, _m: None)
         self._should_stop = should_stop or (lambda: False)
+        self._save_on_stop = save_on_stop
         self._api = api
+        self._video_on_frac: _api.Optional[_api.Callable[[float], None]] = None
         # Один и тот же тайтл спрашиваем ровно раз: в паке из 60 вопросов одно
         # аниме встречается по нескольку раз, а каждый запрос — это лимитер
         # Shikimori (5/с и 80/мин). Ключ — (книга?, название): по книгам и по
@@ -65,6 +68,13 @@ class PackUpgrader:
     def stopped(self) -> bool:
         try:
             return bool(self._should_stop())
+        except Exception:  # pragma: no cover
+            return False
+
+    def save_partial(self) -> bool:
+        val = self._save_on_stop
+        try:
+            return bool(val() if callable(val) else val)
         except Exception:  # pragma: no cover
             return False
 
@@ -140,6 +150,10 @@ class PackUpgrader:
 
         if not list(_api.iter_questions(root)):
             raise _api.UpgradeError("В паке нет ни одного вопроса — править нечего.")
+        if self.stopped():
+            result.cancelled = True
+            result.elapsed = _api.time.monotonic() - started
+            return result
         # Пустые вопросы выкидываются ДО всего остального: их не за чем ни
         # расколдовывать, ни искать по ним тайтлы, а нумерация вопросов должна
         # считаться уже по тому, что в паке останется.
@@ -153,15 +167,21 @@ class PackUpgrader:
         self.log(f"В паке {len(questions)} вопрос(ов).")
 
         # Медиа считаем заранее: оно идёт вторым этапом, а полоса прогресса
-        # должна знать про него с самого начала.
+        # должна знать веса всех этапов с самого начала.
         heavy = self._heavy_images() if self.s.compress_images else []
         result.heavy_images = len(heavy)
         heavy_audio = self._heavy_audio() if self.s.compress_audio else []
         result.heavy_audio = len(heavy_audio)
         heavy_video = self._video_entries() if self.s.compress_video else []
         result.heavy_video = len(heavy_video)
-        steps = (len(questions) + len(heavy) + len(heavy_audio)
-                 + len(heavy_video))
+        try:
+            archive_bytes = _api.os.path.getsize(self.path)
+        except OSError:
+            archive_bytes = 0
+        prog = _api.UpgradeProgress(
+            self._progress, questions=len(questions), s=self.s,
+            heavy_images=heavy, heavy_audio=heavy_audio,
+            heavy_video=heavy_video, archive_bytes=archive_bytes)
 
         # Повторы считаются по теме целиком, поэтому идут отдельным проходом до
         # общего цикла — сети он не трогает и стоит доли секунды.
@@ -180,26 +200,28 @@ class PackUpgrader:
                     self._do_merge(q, rname, tname, price, i, result)
                 if self.s.add_titles:
                     self._do_titles(q, tag, rname, tname, price, i, result)
-                self._progress(i + 1, steps, f"вопрос {i + 1}/{len(questions)}")
+                prog.advance(prog.q_step, f"вопрос {i + 1}/{len(questions)}")
             if not result.cancelled:
+                if prog.info_total:
+                    prog.sub(0.0, "авторы и оценки MAL…")
                 self._finish_info(tag, result)
+                if prog.info_total:
+                    prog.advance(prog.info_total, "авторы и оценки MAL")
         finally:
             # Постеры готовятся фоном, пока идёт опрос базы названий, — тут они
             # догоняют. Даже если цикл сорвался, потоки надо закрыть.
-            self._finish_posters(result)
+            self._finish_posters(result, prog if not result.cancelled else None)
 
         images: dict[str, tuple[str, str]] = {}
         if heavy and not result.cancelled:
-            images = self._do_images(heavy, root, result, len(questions), steps)
+            images = self._do_images(heavy, root, result, prog)
         if heavy_audio and not result.cancelled:
-            images.update(self._do_audio(heavy_audio, root, result,
-                                         len(questions) + len(heavy), steps))
+            images.update(self._do_audio(heavy_audio, root, result, prog))
         if heavy_video and not result.cancelled:
-            images.update(self._do_video(
-                heavy_video, root, result,
-                len(questions) + len(heavy) + len(heavy_audio), steps))
+            images.update(self._do_video(heavy_video, root, result, prog))
         if self.s.mask_html and not result.cancelled:
             self._do_html(result)
+            prog.advance(prog.html_total, "HTML → base64")
 
         # Мусор ищем ПОСЛЕДНИМ: к этому моменту ссылки уже переписаны на
         # пережатые файлы, а постеры вписаны в ответы — иначе только что
@@ -211,11 +233,13 @@ class PackUpgrader:
         result.added_bytes = sum(_api.os.path.getsize(p) for p in self._extra.values()
                                  if _api.os.path.exists(p))
         try:
-            if result.cancelled:
+            if result.cancelled and (not result.total or not self.save_partial()):
                 result.elapsed = _api.time.monotonic() - started
                 return result
+            if result.cancelled:
+                self.log("Апгрейд приостановлен — сохраняю уже готовые изменения…")
             result.path = self._write(root, ns, cname, out_path, images,
-                                      dropped)
+                                      dropped, prog=prog)
         finally:
             temps = [tmp for _new_name, tmp in images.values()]
             temps += list(self._extra.values())
@@ -637,18 +661,31 @@ class PackUpgrader:
             _api._drop(raw)
         return job.size
 
-    def _finish_posters(self, result) -> None:
+    def _finish_posters(self, result, prog=None) -> None:
         """Дожидается постеров и разбирается с теми, что не дались: ссылку из
         вопроса убираем, строку из отчёта тоже — иначе пак ссылался бы на файл,
         которого в нём нет."""
         pool, self._pool = self._pool, None
         if pool is None:
+            if prog is not None and prog.posters_total:
+                prog.advance(prog.posters_total, "")
             return
         jobs = [j for j in self._posters.values() if j is not None]
         if self.stopped():
             for job in jobs:
                 if job.future is not None:
                     job.future.cancel()
+        elif prog is not None and prog.posters_total:
+            pending = [j.future for j in jobs
+                       if j.future is not None and not j.future.done()]
+            if pending:
+                step = prog.posters_total / len(pending)
+                prog.sub(0.0, f"постеры 0/{len(pending)}")
+                for done, _f in enumerate(_api.as_completed(pending), start=1):
+                    if not self.stopped():
+                        prog.advance(step, f"постеры {done}/{len(pending)}")
+            else:
+                prog.advance(prog.posters_total, "")
         pool.shutdown(wait=True)
         dead: set = set()
         for job in jobs:
@@ -764,8 +801,8 @@ class PackUpgrader:
                 percent=(raw_base != decoded)))
         return plans
 
-    def _run_jobs(self, plans: list, work, base_step: int, steps: int,
-                  label: str, jobs: int) -> list:
+    def _run_jobs(self, plans: list, work, prog, weights: list,
+                  label: str, jobs: int, on_item_start=None) -> list:
         """Гоняет work(plan) по нескольким потокам и отдаёт ответы В ПОРЯДКЕ
         plans: отчёт и имена файлов не должны зависеть от того, какое
         кодирование закончилось первым.
@@ -777,15 +814,29 @@ class PackUpgrader:
         jobs = max(1, min(int(jobs), total))
         if jobs == 1:
             for j, plan in enumerate(plans):
-                self._progress(base_step + j + 1, steps, f"{label} {j + 1}/{total}")
-                out[j] = work(plan)
+                if self.stopped():
+                    break
+                w = weights[j] if j < len(weights) else 1.0
+                prog.sub(0.0, f"{label} {j + 1}/{total}")
+                if on_item_start is not None:
+                    on_item_start(j, total, w, label)
+                try:
+                    out[j] = work(plan)
+                finally:
+                    if on_item_start is not None:
+                        self._video_on_frac = None
+                if not self.stopped():
+                    prog.advance(w, f"{label} {j + 1}/{total}")
             return out
         with _api.ThreadPoolExecutor(max_workers=jobs,
                                 thread_name_prefix="siqmedia") as pool:
             futures = {pool.submit(work, plan): j for j, plan in enumerate(plans)}
             for done, fut in enumerate(_api.as_completed(futures), start=1):
-                out[futures[fut]] = fut.result()
-                self._progress(base_step + done, steps, f"{label} {done}/{total}")
+                j = futures[fut]
+                out[j] = fut.result()
+                if not self.stopped():
+                    w = weights[j] if j < len(weights) else 1.0
+                    prog.advance(w, f"{label} {done}/{total}")
         return out
 
     def _extract(self, plan: _api._MediaPlan, prefix: str) -> str:
@@ -797,15 +848,14 @@ class PackUpgrader:
             f.write(zf.read(plan.name))
         return raw
 
-    def _do_images(self, heavy, root, result, base_step: int,
-                   steps: int) -> dict:
+    def _do_images(self, heavy, root, result, prog) -> dict:
         """Пережимает тяжёлые картинки и переписывает ссылки на них.
 
         Возвращает {имя записи в архиве: (новое имя, путь к готовому AVIF)} —
         сам архив собирается позже, в _write."""
         self.log(f"Картинок тяжелее {self.s.image_min_mb:g} МБ: {len(heavy)}.")
         plans = self._plans(heavy, ".avif")
-        made = self._run_jobs(plans, self._compress_one, base_step, steps,
+        made = self._run_jobs(plans, self._compress_one, prog, prog.img_weights,
                               "картинка", _api.media_jobs(_api.IMAGE_JOBS))
         done: dict[str, tuple[str, str]] = {}
         for plan, got in zip(plans, made):
@@ -903,8 +953,7 @@ class PackUpgrader:
             raise _api.UpgradeError(f"Файл не читается как .siq: {e}") from e
         return heavy
 
-    def _do_audio(self, heavy, root, result, base_step: int,
-                  steps: int) -> dict:
+    def _do_audio(self, heavy, root, result, prog) -> dict:
         """Перекодирует тяжёлые дорожки в opus и переписывает ссылки на них.
 
         Возвращает {имя записи в архиве: (новое имя, путь к готовому opus)} — в
@@ -912,8 +961,9 @@ class PackUpgrader:
         self.log(f"Аудио тяжелее {self.s.audio_min_mb:g} МБ: {len(heavy)}.")
         target = _api.nearest_bitrate(self.s.audio_kbps)
         plans = self._plans(heavy, ".opus")
-        made = self._run_jobs(plans, self._compress_audio_one, base_step, steps,
-                              "аудио", _api.media_jobs(_api.AUDIO_JOBS))
+        made = self._run_jobs(plans, self._compress_audio_one, prog,
+                              prog.aud_weights, "аудио",
+                              _api.media_jobs(_api.AUDIO_JOBS))
         done: dict[str, tuple[str, str]] = {}
         for plan, got in zip(plans, made):
             if got is None or not got.out:
@@ -1032,8 +1082,7 @@ class PackUpgrader:
             raise _api.UpgradeError(f"Файл не читается как .siq: {e}") from e
         return heavy
 
-    def _do_video(self, heavy, root, result, base_step: int,
-                  steps: int) -> dict:
+    def _do_video(self, heavy, root, result, prog) -> dict:
         """Перекодирует ролики в AV1 и переписывает ссылки на них.
 
         Возвращает {имя записи в архиве: (новое имя, путь к готовому mp4)} — в
@@ -1043,8 +1092,16 @@ class PackUpgrader:
             why += " или не в AV1"
         self.log(f"Роликов под перекод ({why}): {len(heavy)}.")
         plans = self._plans(heavy, ".mp4")
-        made = self._run_jobs(plans, self._compress_video_one, base_step, steps,
-                              "видео", _api.media_jobs(_api.VIDEO_JOBS))
+
+        def _on_start(j, total, w, label):
+            def _on_frac(frac):
+                prog.sub(w * frac, f"{label} {j + 1}/{total} · {int(frac * 100)}%")
+            self._video_on_frac = _on_frac
+
+        made = self._run_jobs(plans, self._compress_video_one, prog,
+                              prog.vid_weights, "видео",
+                              _api.media_jobs(_api.VIDEO_JOBS),
+                              on_item_start=_on_start)
         done: dict[str, tuple[str, str]] = {}
         for plan, got in zip(plans, made):
             if got is None or not got.out:
@@ -1135,6 +1192,14 @@ class PackUpgrader:
             return []
         return ["-vf", f"scale=-2:'min({height},ih)':flags=bicubic"]
 
+    def _video_duration(self, raw: str) -> float:
+        """Длительность ролика в секундах (0.0 — узнать не вышло)."""
+        code, out = _api.run_hidden(
+            [_api.FFPROBE, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1", raw],
+            self._should_stop, timeout=60.0, capture=True)
+        return _api.parse_probe_duration(out) if code == 0 else 0.0
+
     def _to_av1(self, raw: str, out: str) -> bool:
         """Перекод ролика — те же флаги, что во вкладке «Обработка»
         (workers.ProcessWorker._av1_encoder_args) и в генераторе паков:
@@ -1157,7 +1222,16 @@ class PackUpgrader:
                + ["-af", _api.audio_filter_chain(self.s), "-c:a", "libopus",
                   "-b:a", f"{kbps}k", "-vbr", "on", "-application", "audio",
                   "-movflags", "+faststart", out])
-        code, _out = _api.run_hidden(cmd, self._should_stop, timeout=_api.VIDEO_TIMEOUT)
+        on_frac = self._video_on_frac
+        dur = self._video_duration(raw) if on_frac is not None else 0.0
+        if on_frac is not None and dur > 0.1:
+            cmd_prog = cmd[:-1] + ["-progress", "pipe:1", "-nostats", out]
+            code = _api.run_hidden_progress(
+                cmd_prog, dur, on_frac, self._should_stop,
+                timeout=_api.VIDEO_TIMEOUT)
+        else:
+            code, _out = _api.run_hidden(cmd, self._should_stop,
+                                         timeout=_api.VIDEO_TIMEOUT)
         return code == 0 and _api.os.path.exists(out) and _api.os.path.getsize(out) > 0
 
     # ── неиспользуемые файлы ──────────────────────────────────────────────
@@ -1268,7 +1342,8 @@ class PackUpgrader:
 
     def _write(self, root, ns: str, cname: str, out_path: _api.Optional[str],
                images: _api.Optional[dict] = None,
-               dropped: _api.Optional[set] = None) -> str:
+               dropped: _api.Optional[set] = None,
+               prog=None) -> str:
         """Пишет новый .siq: правленый content.xml плюс все прочие записи как
         есть. Исходный файл не трогается — на случай, если правка не понравится.
 
@@ -1286,29 +1361,38 @@ class PackUpgrader:
         try:
             with _api.zipfile.ZipFile(self.path) as src, \
                     _api.zipfile.ZipFile(target, "w") as dst:
+                entries = [i for i in src.infolist()
+                           if i.filename != cname and not i.is_dir()
+                           and i.filename not in dropped]
+                total_b = sum(max(1, i.file_size) for i in entries)
+                done_b, last_pct = 0, -1
+                if prog is not None:
+                    prog.sub(0.0, "сохраняю пак…")
                 dst.writestr(cname, xml, _api.zipfile.ZIP_DEFLATED)
-                for info in src.infolist():
-                    if (info.filename == cname or info.is_dir()
-                            or info.filename in dropped):
-                        continue
+                for info in entries:
                     masked = self._masked_html.get(info.filename)
                     if masked is not None:
                         # HTML под VK: имя прежнее, содержимое новое.
                         dst.writestr(info.filename, masked,
                                      _api.zipfile.ZIP_DEFLATED)
-                        continue
-                    made = images.get(info.filename)
-                    if made:
-                        # Сжатая картинка: имя новое (.avif), сжимать её ещё и
-                        # архиватором незачем — AVIF уже сжат.
-                        with open(made[1], "rb") as f:
-                            dst.writestr(made[0], f.read(), _api.zipfile.ZIP_STORED)
-                        continue
-                    # Копируем запись КАК ЕСТЬ, вместе с её способом сжатия:
-                    # медиа в паках лежит уже сжатым (opus/avif/mp4), и разжимать
-                    # его, чтобы тут же сжать обратно, — чистая трата времени.
-                    if not _api.copy_zip_entry(src, dst, info):
-                        dst.writestr(_api.copy.copy(info), src.read(info.filename))
+                    else:
+                        made = images.get(info.filename)
+                        if made:
+                            # Сжатая картинка: имя новое (.avif), сжимать её ещё и
+                            # архиватором незачем — AVIF уже сжат.
+                            with open(made[1], "rb") as f:
+                                dst.writestr(made[0], f.read(), _api.zipfile.ZIP_STORED)
+                        elif not _api.copy_zip_entry(src, dst, info):
+                            # Копируем запись КАК ЕСТЬ, вместе с её способом сжатия.
+                            dst.writestr(_api.copy.copy(info), src.read(info.filename))
+                    done_b += max(1, info.file_size)
+                    if prog is not None and total_b > 0:
+                        frac = min(1.0, done_b / total_b)
+                        pct = int(frac * 100)
+                        if pct >= last_pct + 2:
+                            last_pct = pct
+                            prog.sub(prog.write_total * frac,
+                                     f"сохраняю пак… {pct}%")
                 # Файлы, которых в исходном паке не было (постеры из ответов).
                 for name, tmp in (self._extra or {}).items():
                     if not _api.os.path.exists(tmp):
