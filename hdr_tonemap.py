@@ -84,9 +84,12 @@ def qt_pq_lut(max_luminance):
     """Путь к .cube-таблице PQ BT.2020 → sRGB BT.709 под эту яркость
     мастеринга. Таблица одна на яркость и живёт в TEMP_DIR между экспортами:
     расчёт и запись 65³ узлов — около секунды."""
+    import app_paths as _app_paths
     import numpy as np
 
-    path = os.path.join(TEMP_DIR, f"sihyx_qt_pq_{LUT_SIZE}_{int(round(max_luminance))}.cube")
+    lut_dir = _app_paths.cache_dir("lut")
+    os.makedirs(lut_dir, exist_ok=True)
+    path = os.path.join(lut_dir, f"sihyx_qt_pq_{LUT_SIZE}_{int(round(max_luminance))}.cube")
     if os.path.isfile(path) and os.path.getsize(path) > 0:
         return path
     g = np.linspace(0.0, 1.0, LUT_SIZE)

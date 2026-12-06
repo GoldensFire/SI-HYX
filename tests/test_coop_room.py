@@ -45,8 +45,8 @@ def test_worker_folds_room_the_same_way():
 
 
 def test_url_normalization_unchanged():
-    assert normalize_url("hyxcollab.longld342.workers.dev/") == \
-        "https://hyxcollab.longld342.workers.dev"
+    assert normalize_url("collab.example.workers.dev/") == \
+        "https://collab.example.workers.dev"
     assert normalize_url("") == ""
 
 
@@ -56,10 +56,10 @@ def test_sync_start_stores_folded_room(monkeypatch):
     from coop_tab import _CoopSync
     sync = _CoopSync()
     monkeypatch.setattr(sync, "_run", lambda *a, **k: None)
-    sync.start("hyxcollab.longld342.workers.dev", " Collab ", "GoldensFire")
+    sync.start("collab.example.workers.dev", " Collab ", "GoldensFire")
     try:
         assert sync._endpoint() == \
-            "https://hyxcollab.longld342.workers.dev/coop/collab"
+            "https://collab.example.workers.dev/coop/collab"
     finally:
         sync.stop()
 

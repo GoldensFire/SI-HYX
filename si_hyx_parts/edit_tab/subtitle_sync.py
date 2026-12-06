@@ -262,13 +262,17 @@ class EditTabSubtitleSyncMixin:
 
     def _save_synced_subs(self, text, ext):
         try:
-            _api.os.makedirs(_api.CONFIG_DIR, exist_ok=True)
+            import app_paths as _app_paths
+            subs_folder = (_app_paths.subs_dir()
+                           if _api.CONFIG_DIR == _app_paths.config_dir()
+                           else _api.CONFIG_DIR)
+            _api.os.makedirs(subs_folder, exist_ok=True)
             base = self.actual_source_file.stem if self.actual_source_file else "subs"
-            path = _api.os.path.join(_api.CONFIG_DIR, f"{base}_sync{ext}")
+            path = _api.os.path.join(subs_folder, f"{base}_sync{ext}")
             n = 1
             while (_api.os.path.exists(path)
                    and _api.os.path.normpath(path) not in self._sub_ext):
-                path = _api.os.path.join(_api.CONFIG_DIR, f"{base}_sync_{n}{ext}")
+                path = _api.os.path.join(subs_folder, f"{base}_sync_{n}{ext}")
                 n += 1
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text if text.endswith("\n") else text + "\n")

@@ -204,7 +204,11 @@ class UpgradeSettings:
     out_dir: str = ""                    # пусто — рядом с исходным паком
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        import app_paths as _app_paths
+        d = dict(self.__dict__)
+        if d.get("out_dir"):
+            d["out_dir"] = _app_paths.encode_portable_path(str(d["out_dir"]))
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> '_api.UpgradeSettings':
@@ -234,6 +238,10 @@ class UpgradeSettings:
         s.video_preset = max(0, min(13, int(s.video_preset)))
         s.video_height = _api.nearest_height(s.video_height)
         s.profile = _api.normalize_profile(s.profile)
+        if s.out_dir:
+            import app_paths as _app_paths
+            decoded = _app_paths.decode_portable_path(str(s.out_dir))
+            s.out_dir = decoded if _app_paths.path_drive_exists(decoded) else ""
         return s
 
     @property

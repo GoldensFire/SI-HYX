@@ -21,7 +21,12 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules, collect_all, collect_data_files
 
 datas = [('icon.ico', '.'), ('open-file.svg', '.')]
-datas += [(str(p), 'karaoke/fonts') for p in Path('karaoke/fonts').glob('*')]
+_BUNDLED_FONTS = (
+    'Nunito-Black.ttf', 'OFL.txt',
+    'SpaceMono-Bold.ttf', 'OFL-SpaceMono.txt',
+    'README.md',
+)
+datas += [(str(Path('karaoke/fonts') / name), 'karaoke/fonts') for name in _BUNDLED_FONTS]
 # Standalone source for the isolated ML interpreter; torch stays excluded.
 datas += [(str(p), 'chiptune') for p in Path('chiptune').glob('*.py')]
 datas += [(str(p), 'karaoke') for p in Path('karaoke').glob('*.py')]
@@ -165,6 +170,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['icon.ico'],
+    manifest='SI-HYX.manifest',   # longPathAware + asInvoker
     version='version_info.txt',   # Windows-метаданные .exe (версия/копирайт)
 )
 coll = COLLECT(

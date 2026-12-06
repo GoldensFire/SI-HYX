@@ -11,7 +11,8 @@ MODEL_GATE = threading.BoundedSemaphore(1)
 
 
 def lock_file():
-    return Path.home() / ".cache/si-hyx-chiptune/model.lock"
+    import app_paths as _app_paths
+    return _app_paths.chiptune_cache_dir("model.lock")
 
 
 @contextmanager

@@ -343,14 +343,12 @@ class OCR:
     """Текст на кадре (rapidocr приложения): [(рамка x0,y0,x1,y1, текст, оценка)]."""
 
     def __init__(self):
-        import os
-        from pathlib import Path
+        import app_paths as _app_paths
         from rapidocr import RapidOCR
         from rapidocr.utils.typings import ModelType, OCRVersion
-        root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
         # Имя папки осталось от 3.9.2: набор моделей PP-OCRv6/v5 тот же, поэтому
         # после обновления rapidocr не качаем их заново.
-        root = root / "SI-HYX" / "rapidocr-3.9.2"
+        root = _app_paths.rapidocr_dir()
         root.mkdir(parents=True, exist_ok=True)
         self.engine = RapidOCR(params={
             "Global.model_root_dir": str(root), "Global.use_cls": False,

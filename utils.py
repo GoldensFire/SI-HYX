@@ -277,8 +277,13 @@ from si_hyx_parts.utils.web import _cookie_matches_domain, is_direct_cdn_video, 
 KNOWN_DIRECT_SITES = (
     "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vk.com", "vk.ru",
     "vkvideo.ru", "vimeo.com", "twitch.tv", "twitter.com", "x.com", "dailymotion.com",
-    "reddit.com", "soundcloud.com", "facebook.com", "fb.watch", "ok.ru", "rutube.ru",
-    "bilibili.com", "coub.com", "yandex.ru", "pinterest.",
+    "reddit.com", "redd.it", "soundcloud.com", "facebook.com", "fb.watch", "ok.ru",
+    "rutube.ru", "bilibili.com", "bilibili.tv", "b23.tv", "coub.com", "yandex.ru",
+    "dzen.ru", "pinterest.", "streamable.com", "kick.com", "rumble.com",
+    "nicovideo.jp", "nico.ms", "bandcamp.com", "mixcloud.com", "odysee.com",
+    "medal.tv", "bitchute.com", "ted.com", "loom.com", "wistia.com", "imgur.com",
+    "9gag.com", "tumblr.com", "threads.net", "bsky.app", "t.me", "telegram.org",
+    "discord.com", "discordapp.com",
 )
 
 # Домены плеера Kodik (меняются со временем — список основных)
@@ -351,5 +356,5 @@ from si_hyx_parts.utils.desktop import (
     load_pixmap_any,
 )
 
-from si_hyx_parts.utils.desktop import pil_to_qicon, reveal_in_explorer, move_to_trash
+from si_hyx_parts.utils.desktop import pil_to_qimage, pil_to_qicon, reveal_in_explorer, move_to_trash
 from si_hyx_parts.utils.ffmpeg_tools import detect_ffmpeg_encoders, require_svt

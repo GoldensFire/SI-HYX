@@ -21,7 +21,8 @@ def worker_path():
 
 
 def cache_root():
-    return Path.home() / ".cache/si-hyx-chiptune/audio"
+    import app_paths as _app_paths
+    return _app_paths.chiptune_cache_dir("audio")
 
 
 def cache_key(value):
@@ -34,7 +35,11 @@ class ChiptuneService:
         self.settings, self.run, self.ffmpeg = settings, run, str(ffmpeg)
         self.stopped, self.log = stopped, log
         self.cache = Path(cache) if cache else cache_root()
-        self.python = str(settings.chiptune_python or runtime_python())
+        import app_paths as _app_paths
+        raw_py = _app_paths.decode_portable_path(settings.chiptune_python or "")
+        if raw_py and not _app_paths.path_drive_exists(raw_py):
+            raw_py = ""
+        self.python = str(raw_py or runtime_python())
         self.identity = None
 
     def command(self, operation, target, *args):

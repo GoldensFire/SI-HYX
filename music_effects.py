@@ -64,7 +64,8 @@ KARAOKE_YIELD_AFTER = 3
 
 
 def runtime_python():
-    return Path.home() / ".cache/si-hyx-chiptune/venv/Scripts/python.exe"
+    import app_paths as _app_paths
+    return _app_paths.chiptune_cache_dir("venv", "Scripts", "python.exe")
 
 
 def shares(settings):

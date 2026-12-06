@@ -37,8 +37,8 @@ class DetectorUnavailable(RuntimeError):
 
 
 def _model_path() -> Path:
-    root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    return root / "SI-HYX" / "anime-head-detect-v2.0s" / "model.onnx"
+    import app_paths as _app_paths
+    return _app_paths.head_detect_model()
 
 
 def _sha256(path: Path) -> str:

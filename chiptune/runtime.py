@@ -20,7 +20,11 @@ def run_process(command, timeout=900, *, stopped=lambda: False):
     # File output avoids pipe deadlocks and keeps progress noise out of the UI.
     with tempfile.TemporaryFile() as output:
         try:
-            process = subprocess.Popen(command, stdout=output, stderr=output, creationflags=flags)
+            import os
+            import app_paths as _app_paths
+            process = subprocess.Popen(command, stdout=output, stderr=output,
+                                       env=_app_paths.apply_subprocess_env(os.environ.copy()),
+                                       creationflags=flags)
         except OSError as error:
             return 1, str(error)
         deadline = time.monotonic() + timeout

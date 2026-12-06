@@ -37,7 +37,8 @@ CONVERT_EXTS = (
 )
 IMAGE_EXTS = FFMPEG_EXTS + CONVERT_EXTS
 
-_COPY_DIR = os.path.join(TEMP_DIR, "si-hyx-stills")
+import app_paths as _app_paths
+_COPY_DIR = _app_paths.cache_dir("stills")
 
 
 def is_image_path(path):

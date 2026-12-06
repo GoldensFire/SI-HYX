@@ -16,7 +16,9 @@ import subprocess
 import sys
 import tempfile
 
-IS_WIN = sys.platform.startswith("win")
+import app_paths as _app_paths
+
+IS_WIN = _app_paths.IS_WIN
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
 TEMP_DIR = tempfile.gettempdir()
 
@@ -33,6 +35,9 @@ def resolve_tool(name):
         roots.append(base)
     roots.append(os.path.dirname(os.path.abspath(sys.argv[0] or ".")))  # папка exe
     roots.append(os.path.dirname(os.path.abspath(__file__)))            # папка скрипта
+    app_root = _app_paths.app_dir()
+    if app_root and app_root not in roots:
+        roots.append(app_root)
     for r in roots:
         for cand in (os.path.join(r, exe), os.path.join(r, "bin", exe)):
             if os.path.isfile(cand):

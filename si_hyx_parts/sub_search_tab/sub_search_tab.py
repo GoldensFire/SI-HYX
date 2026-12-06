@@ -396,15 +396,19 @@ class SubSearchTab(SubSearchLayoutMixin, PackExclusionMixin, _api.QWidget):
                 s = {}
         if not s:
             s = dict(getattr(self.main, "_shikimori_settings", {}) or {})
+        import app_paths as _app_paths
         names = list(s.get("excluded_packs") or [])
-        files = list(s.get("excluded_pack_files") or [])
-        self._disabled_pack_files = list(s.get("disabled_pack_files") or [])
+        files = [_app_paths.decode_portable_path(str(p or "").strip())
+                 for p in (s.get("excluded_pack_files") or []) if str(p or "").strip()]
+        self._disabled_pack_files = [_app_paths.decode_portable_path(str(p or "").strip())
+                                     for p in (s.get("disabled_pack_files") or []) if str(p or "").strip()]
         self._restore_packs(names, files)
         if not names and not files:
             self.lbl_packs.setText("В ShikimoriHYX паки не выбраны.")
 
     # ── настройки ────────────────────────────────────────────────────────────
     def get_settings(self) -> dict:
+        import app_paths as _app_paths
         return {
             "phrase": self.ed_phrase.text(),
             "count": self.sp_count.value(),
@@ -421,8 +425,8 @@ class SubSearchTab(SubSearchLayoutMixin, PackExclusionMixin, _api.QWidget):
             "files_per_title": self.sp_files.value(),
             "exclude_franchises": self.chk_excl_fr.isChecked(),
             "excluded_packs": list(self._excluded_packs),
-            "excluded_pack_files": list(self._excluded_pack_files),
-            "disabled_pack_files": list(self._disabled_pack_files),
+            "excluded_pack_files": [_app_paths.encode_portable_path(p) for p in self._excluded_pack_files],
+            "disabled_pack_files": [_app_paths.encode_portable_path(p) for p in self._disabled_pack_files],
             "packs_initialized": True,
         }
 
@@ -452,9 +456,12 @@ class SubSearchTab(SubSearchLayoutMixin, PackExclusionMixin, _api.QWidget):
         self.sp_files.setValue(int(s.get("files_per_title", 0)))
         self.chk_excl_fr.setChecked(bool(s.get("exclude_franchises", True)))
         if s.get("packs_initialized"):
-            self._disabled_pack_files = list(s.get("disabled_pack_files") or [])
+            import app_paths as _app_paths
+            self._disabled_pack_files = [_app_paths.decode_portable_path(str(p or "").strip())
+                                         for p in (s.get("disabled_pack_files") or []) if str(p or "").strip()]
             names = list(s.get("excluded_packs") or [])
-            files = list(s.get("excluded_pack_files") or [])
+            files = [_app_paths.decode_portable_path(str(p or "").strip())
+                     for p in (s.get("excluded_pack_files") or []) if str(p or "").strip()]
             if names or files:
                 self._restore_packs(names, files)
             else:

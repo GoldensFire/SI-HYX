@@ -16,11 +16,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from karaoke.hardware import devices
 
 
+def _torch_home() -> str:
+    env_val = os.environ.get("TORCH_HOME", "").strip()
+    if env_val:
+        return env_val
+    try:
+        import app_paths as _app_paths
+        return str(_app_paths.torch_cache_dir())
+    except Exception:
+        return str(Path.home() / ".cache/si-hyx-karaoke/torch")
+
+
+def _hf_home() -> str:
+    env_val = os.environ.get("HF_HOME", "").strip()
+    if env_val:
+        return env_val
+    try:
+        import app_paths as _app_paths
+        return str(_app_paths.hf_cache_dir())
+    except Exception:
+        return str(Path.home() / ".cache/si-hyx-karaoke/hf")
+
+
 def separate(source, target, device):
     target = Path(target)
     if target.is_file():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
+    torch_dir = _torch_home()
+    Path(torch_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="demucs-", dir=target.parent) as directory:
         work = Path(directory).resolve()
         if work.parent != target.parent.resolve():
@@ -28,7 +52,8 @@ def separate(source, target, device):
         subprocess.run([sys.executable, "-I", "-m", "demucs", "-n", "htdemucs",
                         "--two-stems", "vocals", "--shifts", "0", "-d", device,
                         "-o", str(work), str(source)], check=True,
-                       env={**os.environ, 'OMP_NUM_THREADS': str(cpu_threads(12)),
+                       env={**os.environ, 'TORCH_HOME': torch_dir,
+                            'OMP_NUM_THREADS': str(cpu_threads(12)),
                             'MKL_NUM_THREADS': str(cpu_threads(12))})
         vocals = work / "htdemucs" / Path(source).stem / "vocals.wav"
         temporary = target.with_suffix(".tmp.wav")
@@ -61,8 +86,12 @@ def transcribe(source, target, device, compute, language=None, model_name="mediu
 
 
 def faster_transcribe(source, device, compute, language, model_name):
+    hf_dir = _hf_home()
+    Path(hf_dir).mkdir(parents=True, exist_ok=True)
+    os.environ["HF_HOME"] = hf_dir
     from faster_whisper import WhisperModel
-    model = WhisperModel(model_name, device=device, compute_type=compute, cpu_threads=cpu_threads())
+    model = WhisperModel(model_name, device=device, compute_type=compute,
+                         cpu_threads=cpu_threads(), download_root=hf_dir)
     # Five-beam search and conditioning on prior sung verses can spend minutes
     # repeating hallucinated lyrics. Every resulting line still passes acoustic
     # anchors and the app's mandatory 80% coverage check.

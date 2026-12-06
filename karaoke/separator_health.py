@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 
+import app_paths as _app_paths
 from .hardware import adapters
 
-STATUS = Path.home() / ".cache/si-hyx-karaoke/models/kim-disabled.json"
+STATUS = _app_paths.karaoke_cache_dir("models", "kim-disabled.json")
 
 
 def gpu_names():

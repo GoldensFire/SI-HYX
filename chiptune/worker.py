@@ -158,7 +158,13 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     # User-writable, stable location independent of the app/EXE directory.
-    os.environ["TORCH_HOME"] = str(Path.home() / ".cache/si-hyx-chiptune/models")
+    models_dir = os.environ.get("SI_HYX_CHIPTUNE_MODELS", "").strip()
+    if not models_dir:
+        models_dir = os.environ.get("TORCH_HOME", "").strip()
+    if not models_dir:
+        models_dir = str(Path.home() / ".cache/si-hyx-chiptune/models")
+    os.environ["TORCH_HOME"] = models_dir
+    os.environ["SI_HYX_CHIPTUNE_MODELS"] = models_dir
     check_versions()
     if args.operation == "install":
         from demucs.pretrained import get_model

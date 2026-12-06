@@ -272,7 +272,7 @@ def _system_ssl_context():
         return ssl.create_default_context()
 
 
-def _http_get_system_ssl(url, headers, timeout, stream):
+def _http_get_system_ssl(url, headers, timeout, stream, proxies=None):
     """Повторный GET через системное хранилище сертификатов (без отключения
     проверки TLS). Возвращает (response, session)."""
     requests = _requests()
@@ -291,7 +291,10 @@ def _http_get_system_ssl(url, headers, timeout, stream):
     sess = requests.Session()
     try:
         sess.mount("https://", _SysSSLAdapter())
-        r = sess.get(url, headers=headers, timeout=timeout, stream=stream)
+        kw = {"headers": headers, "timeout": timeout, "stream": stream}
+        if proxies:
+            kw["proxies"] = proxies
+        r = sess.get(url, **kw)
         r.raise_for_status()
         return r, sess
     except Exception:
@@ -325,7 +328,7 @@ def is_ssl_cert_error(exc) -> bool:
     return False
 
 
-def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, log_fn=None):
+def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, log_fn=None, proxy=None):
     """GET через requests с проверкой TLS-сертификата.
     Сначала используется certifi (нужен для Windows Sandbox). При SSLError
     повторяет запрос через системное хранилище сертификатов ОС (без отключения
@@ -337,8 +340,13 @@ def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, l
     Возвращает _Resp (совместим со старым urllib-кодом)."""
     requests = _requests()
     h = headers or {}
+    px = (proxy or "").strip() if isinstance(proxy, str) else ""
+    proxies = {"http": px, "https": px} if px else None
+    req_kw = {"headers": h, "timeout": timeout, "stream": stream}
+    if proxies:
+        req_kw["proxies"] = proxies
     try:
-        r = requests.get(url, headers=h, timeout=timeout, stream=stream)
+        r = requests.get(url, **req_kw)
         r.raise_for_status()
         return _Resp(r)
     except requests.exceptions.SSLError as exc:
@@ -346,7 +354,7 @@ def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, l
         #    Не выполняем, если requests.get был подменён в тесте на фейковый.
         if getattr(requests, "get", None) is getattr(requests.api, "get", None):
             try:
-                r, sess = _http_get_system_ssl(url, h, timeout, stream)
+                r, sess = _http_get_system_ssl(url, h, timeout, stream, proxies=proxies)
                 logging.getLogger("si_hyx.http").info(
                     "TLS через certifi не прошёл для %s — запрос выполнен через "
                     "системное хранилище сертификатов ОС.", url
@@ -373,31 +381,16 @@ def http_get(url, headers=None, timeout=30, stream=True, allow_insecure=False, l
                 warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
             except Exception:
                 pass
-            r = requests.get(url, headers=h, timeout=timeout, stream=stream, verify=False)
+            r = requests.get(url, verify=False, **req_kw)
         r.raise_for_status()
         return _Resp(r)
 
 
 # Config
-IS_WIN = sys.platform.startswith("win")
+import app_paths as _app_paths
 
-
-if IS_WIN:
-    CONFIG_DIR = os.path.join(os.getenv('APPDATA') or str(Path.home()), "unified_media_tool") 
-else:
-    CONFIG_DIR = os.path.join(str(Path.home()), ".unified_media_tool")
-
-
-try:
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-except OSError:
-    CONFIG_DIR = os.path.join(tempfile.gettempdir(), "unified_media_tool")
-    try:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-    except OSError:
-        pass
-
-
+IS_WIN = _app_paths.IS_WIN
+CONFIG_DIR = _app_paths.config_dir()
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
 
 
@@ -591,6 +584,7 @@ def subprocess_env():
     # «�», и файл с таким путём «не находился».
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    _app_paths.apply_subprocess_env(env)
     extra = _bin_dirs()
     if extra:
         env["PATH"] = os.pathsep.join(extra) + os.pathsep + env.get("PATH", "")

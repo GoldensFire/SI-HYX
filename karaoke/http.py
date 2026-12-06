@@ -64,7 +64,8 @@ class Http:
     def __init__(self, session, *, stopped=lambda: False, cache=None):
         self.session = session
         self.stopped = stopped
-        self.cache = Path(cache or Path.home() / ".cache/si-hyx-karaoke/sources")
+        import app_paths as _app_paths
+        self.cache = Path(cache or _app_paths.karaoke_cache_dir("sources"))
 
     def bytes(self, url, *, ttl=86400, maximum=160_000_000, media=False):
         return self._download(url, ttl=ttl, maximum=maximum, media=media)

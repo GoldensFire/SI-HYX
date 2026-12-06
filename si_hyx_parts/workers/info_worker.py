@@ -11,6 +11,7 @@ from . import doh_proxy
 from .download_network import is_network_error, is_ssl_error, network_hint
 from .download_process import (
     copy_cookies_for_job, remove_temp_cookie, stop_process, stop_process_async,
+    strip_cookies_arg,
 )
 
 
@@ -19,11 +20,12 @@ class InfoWorker(_api.QThread):
     success = _api.pyqtSignal(int, str, list, list)
     error = _api.pyqtSignal(str)
 
-    def __init__(self, url, proxy="", cookie_path=""):
+    def __init__(self, url, proxy="", cookie_path="", allow_insecure_tls=False):
         super().__init__()
         self.url = url
         self.proxy = (proxy or "").strip()
         self.cookie_path = (cookie_path or "").strip()
+        self.allow_insecure_tls = bool(allow_insecure_tls)
         self.cancelled = False
         self._proc = None
 
@@ -84,8 +86,10 @@ class InfoWorker(_api.QThread):
                 if resolved:
                     work_url = resolved['url']
                     referer = resolved.get('referer') or ""
+            import app_paths as _app_paths
             cmd = base + [
                 "--encoding", "utf-8",
+                *_app_paths.ytdlp_cache_args(),
                 "--no-playlist", "--no-warnings", "--skip-download",
                 "--socket-timeout", "15",
                 "--extractor-retries", "2", "--retry-sleep", "1",
@@ -169,12 +173,15 @@ class InfoWorker(_api.QThread):
                         audio_langs = self._parse_audio_langs(line[len("@@FM@@"):])
                 if duration or thumb or sub_langs or audio_langs:
                     break
-                # Фолбэк при SSL-ошибке: повторяем с --no-check-certificate и записью в лог
-                if "--no-check-certificate" not in cmd and is_ssl_error(err):
+                # Фолбэк при SSL-ошибке: только при явном разрешении в настройках
+                # и БЕЗ передачи --cookies, чтобы не светить сессионные куки при MITM.
+                if (self.allow_insecure_tls and "--no-check-certificate" not in cmd
+                        and is_ssl_error(err)):
                     logging.getLogger("si_hyx.info").warning(
                         "ВНИМАНИЕ: ошибка проверки TLS при запросе метаданных %s — "
-                        "повтор с --no-check-certificate.", work_url)
-                    cmd = _insert_before_url(cmd, ["--no-check-certificate"])
+                        "повтор с --no-check-certificate (без cookies).", work_url)
+                    cmd = _insert_before_url(
+                        strip_cookies_arg(cmd), ["--no-check-certificate"])
                     max_tries = max(max_tries, attempt + 1)
                     continue
                 # Фолбэк при подмене/отказе системного DNS: повторяем через DoH-прокси

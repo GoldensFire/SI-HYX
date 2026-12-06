@@ -86,7 +86,8 @@ def _openable(path: str) -> str:
     guess = media_cache.sniff_file(path)
     if guess == ".bin":
         return path
-    folder = os.path.join(tempfile.gettempdir(), "si-hyx-cache")
+    import app_paths as _app_paths
+    folder = _app_paths.cache_dir("cache_preview")
     os.makedirs(folder, exist_ok=True)
     copy = os.path.join(folder, os.path.basename(path) + guess)
     shutil.copyfile(path, copy)

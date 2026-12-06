@@ -82,7 +82,11 @@ def _prepare(self, out_path):
     from storage_guard import require_space, START_RESERVE
     import tempfile
     require_space(tempfile.gettempdir(), START_RESERVE)
-    require_space(out_path or self.s.out_dir or tempfile.gettempdir(), START_RESERVE)
+    import app_paths as _app_paths
+    safe_out = _app_paths.decode_portable_path(self.s.out_dir) if self.s.out_dir else ""
+    if safe_out and not _app_paths.path_drive_exists(safe_out):
+        safe_out = ""
+    require_space(out_path or safe_out or tempfile.gettempdir(), START_RESERVE)
     if self.s.chiptune_enabled and self.s.chiptune_percent:
         from .music_processing import music_service
         self.log("Chiptune: проверяю окружение и модели…")

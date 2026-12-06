@@ -7,7 +7,9 @@ from pathlib import Path
 from urllib.request import urlopen
 import zipfile
 
-ROOT = Path.home() / ".cache/si-hyx-karaoke/models"
+import app_paths as _app_paths
+
+ROOT = _app_paths.karaoke_cache_dir("models")
 KIM_SHA = "1b8afd7780d8a234527748821dee6bc746d346f2088751c12fd48e8c873f625a"
 KIM_URL = "https://github.com/santiquiroz/port-bs-roformer-onnx/releases/download/models-v1.0/mel_band_roformer_kim_T801.onnx"
 MEDIUM_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.bin"

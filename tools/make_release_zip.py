@@ -142,14 +142,20 @@ def _copy_assets(src_path, dst, src_prefix, dst_prefix, app_dir, step, total, do
     return copied, done
 
 
-def _write_archive(source_dir, dest_zip, step, level, reuse_dir=None):
+def _write_archive(source_dir, dest_zip, step, level, reuse_dir=None, root_name=None):
     source_dir = os.path.abspath(source_dir)
     dest_zip = os.path.abspath(dest_zip)
     if not os.path.isdir(source_dir):
         print(f"[ERROR] source not found: {source_dir}")
         return 1
-    root_name = os.path.basename(os.path.normpath(source_dir))
-    dst_prefix = root_name + "/"
+    if root_name:
+        clean_root = str(root_name).strip().strip("/\\")
+        if not clean_root or "/" in clean_root or "\\" in clean_root or clean_root in (".", ".."):
+            print(f"[ERROR] invalid root name: {root_name}")
+            return 2
+        dst_prefix = clean_root + "/"
+    else:
+        dst_prefix = os.path.basename(os.path.normpath(source_dir)) + "/"
 
     files = list(_iter_files(source_dir))
     sizes = {path: os.path.getsize(path) for path in files}
@@ -211,6 +217,8 @@ def main():
                         help=f"уровень deflate 0..9 (по умолчанию {DEFAULT_LEVEL})")
     parser.add_argument("--reuse-assets-from", default="",
                         help="папка dist с прошлыми full-архивами (bin/models)")
+    parser.add_argument("--root-name", default="",
+                        help="имя корневой папки внутри zip (по умолчанию имя source)")
     args = parser.parse_args()
 
     level = args.level
@@ -224,7 +232,8 @@ def main():
         return 2
 
     return _write_archive(args.source, args.dest, args.step, level,
-                          args.reuse_assets_from or None)
+                          args.reuse_assets_from or None,
+                          root_name=args.root_name or None)
 
 
 if __name__ == "__main__":

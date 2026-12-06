@@ -93,14 +93,22 @@ def probe_download(worker, path, audio_only):
 
 
 def preserve_incomplete(worker, path):
-    """Keep rejected data, but remove the completed filename from the next attempt."""
+    """Keep rejected data, but remove the completed filename from the next attempt.
+    Храним не более одной копии .incomplete (перезаписывая предыдущую) и не падаем,
+    если файл временно заблокирован антивирусом."""
+    if not path or not _api.os.path.exists(path):
+        return
     destination = path + ".incomplete"
-    index = 1
-    while _api.os.path.exists(destination):
-        destination = path + f".incomplete-{index}"
-        index += 1
-    _api.os.rename(path, destination)
-    worker.log_sig.emit(f"Неполный файл сохранён: {destination}")
+    try:
+        _api.os.replace(path, destination)
+        worker.log_sig.emit(f"Неполный файл сохранён: {destination}")
+        return
+    except OSError as exc:
+        worker.log_sig.emit(f"Не удалось переименовать неполный файл ({exc}) — пробую удалить.")
+    try:
+        _api.os.remove(path)
+    except OSError as exc:
+        worker.log_sig.emit(f"Не удалось удалить неполный файл: {exc}")
 
 
 def verified_download(worker, cmd, iid, audio_only, result):
@@ -118,6 +126,13 @@ def verified_download(worker, cmd, iid, audio_only, result):
                 message = failure + "\n" + message
             retryable = is_network_error(message)
         else:
+            if not path or not _api.os.path.isfile(path):
+                finder = getattr(worker, "_find_recent_output", None)
+                out_dir = (worker.c.get("outdir") or ".") if hasattr(worker, "c") else "."
+                if callable(finder):
+                    recent = finder(out_dir)
+                    if recent and _api.os.path.isfile(recent):
+                        path = recent
             if failure:
                 message = "Загрузка оборвалась: " + failure
                 retryable = is_network_error(detail + failure)

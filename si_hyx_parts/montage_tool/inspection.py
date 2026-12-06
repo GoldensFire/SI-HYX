@@ -231,11 +231,9 @@ def gemini_key():
     key = _api.os.environ.get("GEMINI_API_KEY", "").strip()
     if key:
         return key
-    base = (_api.os.getenv("APPDATA") or _api.os.path.expanduser("~")) if _api.os.name == "nt" \
-        else _api.os.path.expanduser("~")
-    folder = "unified_media_tool" if _api.os.name == "nt" else ".unified_media_tool"
+    import app_paths as _app_paths
     try:
-        with open(_api.os.path.join(base, folder, "settings.json"), "r", encoding="utf-8") as f:
+        with open(_api.os.path.join(_app_paths.config_dir(), "settings.json"), "r", encoding="utf-8") as f:
             saved = _api.json.load(f)
     except (OSError, ValueError):
         return ""

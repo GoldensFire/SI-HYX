@@ -77,7 +77,8 @@ def ytdlp_command(base=None):
     cmd = list(base if base is not None else _base_cmd() or [])
     if not cmd:
         return cmd
-    cmd += ["--encoding", "utf-8"]  # вывод декодируем как UTF-8
+    import app_paths as _app_paths
+    cmd += ["--encoding", "utf-8", *_app_paths.ytdlp_cache_args()]  # вывод декодируем как UTF-8
     path = youtube_cookie_file()
     if path:
         cmd += ["--cookies", path]
@@ -106,6 +107,9 @@ def youtube_cookie_file() -> str:
                        .get("cookie_path") or "").strip()
     except (OSError, TypeError, ValueError):
         selected = ""
+    if selected:
+        import app_paths as _app_paths
+        selected = _app_paths.rebind_config_file(selected)
     if selected and os.path.isfile(selected):
         return selected
     common = str(COOKIE_PATHS.get("default") or "")
@@ -134,10 +138,12 @@ def run_capture(command, timeout=PROBE_TIMEOUT, *, stopped=lambda: False):
     import tempfile
     import time
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    import app_paths as _app_paths
+    env = _app_paths.apply_subprocess_env(os.environ.copy())
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             process = subprocess.Popen(command, stdout=out, stderr=err,
-                                       creationflags=flags)
+                                       env=env, creationflags=flags)
         except OSError as error:
             return 1, "", str(error)
         deadline = time.monotonic() + max(1.0, float(timeout))

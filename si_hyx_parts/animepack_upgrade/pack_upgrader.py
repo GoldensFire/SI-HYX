@@ -1333,7 +1333,11 @@ class PackUpgrader:
         if out_path:
             target = out_path
         else:
-            folder = (self.s.out_dir or "").strip() or _api.os.path.dirname(self.path)
+            import app_paths as _app_paths
+            raw_out = _app_paths.decode_portable_path((self.s.out_dir or "").strip())
+            if raw_out and not _app_paths.path_drive_exists(raw_out):
+                raw_out = ""
+            folder = raw_out or _api.os.path.dirname(self.path)
             base = _api.os.path.splitext(_api.os.path.basename(self.path))[0]
             name = _api.safe_filename(f"{base}{_api.OUT_SUFFIX}", "Пак") + ".siq"
             target = _api.os.path.join(folder, name)

@@ -157,32 +157,66 @@ def download_cdn_direct(url: str, out_dir: str, log_fn=None,
     if log_fn: log_fn(f"Прямое скачивание CDN: {url[:60]}...")
     if is_running is not None and not is_running():
         raise RuntimeError("Загрузка остановлена пользователем")
+
+    max_attempts = 3
+    downloaded = 0
+    total = 0
+    last_pct = -1
+    last_ts = 0.0
     try:
-        with _api.http_get(url, headers=headers, timeout=60, log_fn=log_fn) as resp:
-            total = int(resp.headers.get("Content-Length", 0) or 0)
-            downloaded = 0
-            last_pct = -1
-            last_ts = 0.0
-            with open(tmp_path, "wb") as f:
-                while True:
+        for attempt in range(1, max_attempts + 1):
+            if is_running is not None and not is_running():
+                raise RuntimeError("Загрузка остановлена пользователем")
+            req_headers = dict(headers)
+            if downloaded > 0 and _api.os.path.isfile(tmp_path):
+                req_headers["Range"] = f"bytes={downloaded}-"
+            else:
+                downloaded = 0
+            try:
+                with _api.http_get(url, headers=req_headers, timeout=60, log_fn=log_fn) as resp:
+                    status = getattr(resp, "status", 200)
+                    resuming = (downloaded > 0 and status == 206)
+                    if not resuming:
+                        downloaded = 0
+                        total = int(resp.headers.get("Content-Length", 0) or 0)
+                    else:
+                        cl = int(resp.headers.get("Content-Length", 0) or 0)
+                        if cl > 0 and total == 0:
+                            total = downloaded + cl
+                    with (open(tmp_path, "ab") if resuming else open(tmp_path, "wb")) as f:
+                        while True:
+                            if is_running is not None and not is_running():
+                                raise RuntimeError("Загрузка остановлена пользователем")
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if progress_fn:
+                                now = time.monotonic()
+                                if total > 0:
+                                    pct = min(99.9, downloaded * 100.0 / total)
+                                    if int(pct) != last_pct or (now - last_ts) >= 0.25:
+                                        last_pct = int(pct)
+                                        last_ts = now
+                                        progress_fn(pct, f"Загрузка CDN… {pct:.0f}%")
+                                elif (now - last_ts) >= 0.25:
+                                    last_ts = now
+                                    progress_fn(-1.0, f"Загрузка CDN ({_api.human_size(downloaded)})")
+                if total > 0 and downloaded < total:
+                    raise OSError(f"Неполная загрузка CDN: {downloaded} из {total} байт")
+                break
+            except Exception as exc:
+                if "остановлена пользователем" in str(exc) or attempt >= max_attempts:
+                    raise
+                if log_fn:
+                    log_fn(f"CDN обрыв ({exc}) — повтор {attempt}/{max_attempts - 1}"
+                           + (f" с докачкой ({_api.human_size(downloaded)})…" if downloaded else "…"))
+                wait_end = time.monotonic() + 1.5
+                while time.monotonic() < wait_end:
                     if is_running is not None and not is_running():
                         raise RuntimeError("Загрузка остановлена пользователем")
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if progress_fn:
-                        now = time.monotonic()
-                        if total > 0:
-                            pct = min(99.9, downloaded * 100.0 / total)
-                            if int(pct) != last_pct or (now - last_ts) >= 0.25:
-                                last_pct = int(pct)
-                                last_ts = now
-                                progress_fn(pct, f"Загрузка CDN… {pct:.0f}%")
-                        elif (now - last_ts) >= 0.25:
-                            last_ts = now
-                            progress_fn(-1.0, f"Загрузка CDN ({_api.human_size(downloaded)})")
+                    time.sleep(0.1)
         _api.os.replace(tmp_path, out_path)
     except Exception:
         try:

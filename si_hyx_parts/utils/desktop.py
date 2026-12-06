@@ -5,19 +5,34 @@
 import utils as _api
 
 
-def pil_to_qicon(img):
-    if not _api.Image or img is None: return _api.QIcon()
+def pil_to_qimage(img):
+    """Конвертирует PIL.Image в QImage — безопасно вызывать из рабочих потоков."""
+    if not _api.Image or img is None:
+        return _api.QtGuiImage()
     try:
         bio = _api.io.BytesIO()
         if img.mode != "RGBA":
             img = img.convert("RGBA")
         img.save(bio, format="PNG")
         data = bio.getvalue()
-        pix = _api.QPixmap()
-        if pix.loadFromData(_api.QByteArray(data)): return _api.QIcon(pix)
-        else:
-            qimg = _api.QtGuiImage.fromData(data)
-            return _api.QIcon(_api.QPixmap.fromImage(qimg))
+        qimg = _api.QtGuiImage()
+        if qimg.loadFromData(_api.QByteArray(data)):
+            return qimg
+        return _api.QtGuiImage.fromData(data)
+    except Exception:
+        return _api.QtGuiImage()
+
+pil_to_qimage.__module__ = _api.__name__
+_api.pil_to_qimage = pil_to_qimage
+
+
+def pil_to_qicon(img):
+    """Конвертирует PIL.Image в QIcon (вызывать только в GUI-потоке)."""
+    qimg = pil_to_qimage(img)
+    if qimg.isNull():
+        return _api.QIcon()
+    try:
+        return _api.QIcon(_api.QPixmap.fromImage(qimg))
     except Exception:
         return _api.QIcon()
 

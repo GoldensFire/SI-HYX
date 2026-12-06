@@ -711,6 +711,25 @@ class UnifiedWindow(
             tm.set_advanced_encode_visible(self._show_advanced_encode)
         except Exception:
             pass
+        try:
+            import app_paths as _app_paths
+            storage = s.get("storage", {})
+            if not isinstance(storage, dict):
+                storage = {}
+            self._cache_limit_mb = int(storage.get("cache_limit_mb", 0) or 0)
+            self._apply_cache_limit_mb(self._cache_limit_mb, save=False, prune=False)
+            if "strict_tmp" in storage and _app_paths.IS_PORTABLE:
+                self._strict_tmp = bool(storage.get("strict_tmp", False))
+                _app_paths.set_strict_tmp(self._strict_tmp)
+            else:
+                self._strict_tmp = bool(_app_paths.is_strict_tmp())
+            if _app_paths.PORTABLE_FALLBACK_REASON:
+                self.log(
+                    f"Портативный режим недоступен ({_app_paths.PORTABLE_FALLBACK_REASON}) "
+                    "— используются системные папки."
+                )
+        except Exception as e:
+            self.log(f"_load_settings(storage) error: {e}")
         self._siquester_tab_enabled = bool(s.get("siquester_tab_enabled", False))
         self._shikimori_tab_enabled = bool(s.get("shikimori_tab_enabled", False))
         self._shikimori_settings = dict(s.get("shikimori", {}) or {})
@@ -791,28 +810,31 @@ class UnifiedWindow(
 
         try:
             # Папка экспорта (пусто = рядом с исходником)
-            tm.export_dir = m.get("export_dir", "") or ""
+            import app_paths as _app_paths
+            tm.export_dir = _app_paths.sanitize_existing_dir(m.get("export_dir", "") or "")
             try: tm._update_export_label()
             except Exception: pass
         except Exception as e:
             self.log(f"_load_settings(export_dir) error: {e}")
 
         try:
+            import app_paths as _app_paths
             y = s.get("ytdlp", {})
-            saved_outdir = y.get("outdir", "")
-            if saved_outdir and _api.os.path.isdir(saved_outdir):
+            saved_outdir = _app_paths.sanitize_existing_dir(y.get("outdir", "") or "")
+            if saved_outdir:
                 ty.out.setText(saved_outdir)
             ty.c_q.setCurrentText(y.get("quality", ty.c_q.currentText()))
             ty.c_c.setCurrentText(y.get("merge", ty.c_c.currentText()))
             ty.c_s.setCurrentText(y.get("sub_lang", ty.c_s.currentText()))
             ty.c_a.setCurrentText(y.get("audio", ty.c_a.currentText()))
             ty.chk_k.setChecked(y.get("force_kf", ty.chk_k.isChecked()))
-            saved_cookie = y.get("cookie_path", "")
-            if saved_cookie:
+            saved_cookie = _app_paths.rebind_config_file(y.get("cookie_path", "") or "")
+            if saved_cookie and _app_paths.path_drive_exists(saved_cookie):
                 ty.cookie_edit.setText(saved_cookie)
             saved_proxy = y.get("proxy", "")
             if saved_proxy:
                 ty.proxy_edit.setText(saved_proxy)
+            self._ytdlp_allow_insecure_tls = bool(y.get("allow_insecure_tls", False))
         except Exception as e:
             self.log(f"_load_settings(ytdlp) error: {e}")
 
@@ -1143,7 +1165,8 @@ def _install_crash_handler():
     import logging as _logging
     import traceback as _tb
     import datetime as _dt
-    crash_log = _api.os.path.join(_api.CONFIG_DIR, "crash.log")
+    import app_paths as _app_paths
+    crash_log = _api.os.path.join(_app_paths.log_dir(), "crash.log")
     _max_log_bytes = 2 * 1024 * 1024
     _log_lock = _api.threading.Lock()
     _state = {"in_dialog": False, "last_dialog_ts": 0.0}

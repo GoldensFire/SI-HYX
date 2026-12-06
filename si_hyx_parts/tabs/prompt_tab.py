@@ -14,7 +14,12 @@ class PromptTab(_api.QWidget):
         self._checkboxes = []  # list of QCheckBox, each has ._full_text attribute
         # Последний выбранный файл (любой .txt) — из настроек; по умолчанию пусто.
         try:
-            self._prompt_path = _api.load_settings().get("prompt_file", "") or ""
+            import app_paths as _app_paths
+            raw_prompt = _api.load_settings().get("prompt_file", "") or ""
+            resolved_prompt = _app_paths.rebind_config_file(raw_prompt)
+            self._prompt_path = (resolved_prompt
+                                 if resolved_prompt and _app_paths.path_drive_exists(resolved_prompt)
+                                 else "")
         except Exception:
             self._prompt_path = ""
         self._build_ui()
@@ -126,6 +131,8 @@ class PromptTab(_api.QWidget):
 
     def _choose_prompt_file(self):
         start_dir = _api.os.path.dirname(self._prompt_path) if self._prompt_path else ""
+        if start_dir and not _api.os.path.isdir(start_dir):
+            start_dir = ""
         path, _ = _api.QFileDialog.getOpenFileName(
             self, "Выбрать файл с промптами", start_dir,
             "Текстовые файлы (*.txt);;Все файлы (*.*)")
@@ -137,9 +144,10 @@ class PromptTab(_api.QWidget):
             # сохранить — значит затереть ВСЕ остальные настройки одиноким
             # prompt_file. Тогда пропускаем запись, как и _persist_priority.
             try:
+                import app_paths as _app_paths
                 s = _api.load_settings()
                 if isinstance(s, dict) and s:
-                    s["prompt_file"] = path
+                    s["prompt_file"] = _app_paths.encode_portable_path(path)
                     _api.save_settings(s)
             except Exception:
                 pass

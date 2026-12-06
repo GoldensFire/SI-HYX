@@ -10,6 +10,7 @@ import process_guard
 from .download_network import is_network_error, is_ssl_error, network_hint
 from .download_process import (
     copy_cookies_for_job, remove_temp_cookie, stop_process, stop_process_async,
+    strip_cookies_arg,
 )
 from . import doh_proxy
 from .vk_direct import (
@@ -45,6 +46,10 @@ class YtdlpWorker(_api.QThread):
         self._download_failure = ""
         self._source_duration = None
         self._expected_audio = None
+        self._thumb_emitted = False
+        self._section_dur = None
+        self._section_start = None
+        self._is_section = False
 
     def _enter_download_phase(self):
         """Отмечаем переход «извлечение → реальная загрузка». До этого момента
@@ -194,6 +199,10 @@ class YtdlpWorker(_api.QThread):
             if "@@CHECK@@" in line:
                 fields = (line.split("@@CHECK@@", 1)[1].split("\t") + ["", "", ""])[:3]
                 self._source_duration = positive_seconds(fields[0])
+                if (self._section_dur is None and self._section_start is not None
+                        and self._source_duration is not None
+                        and self._source_duration > self._section_start):
+                    self._section_dur = float(self._source_duration - self._section_start)
                 if fields[2] not in ("", "NA"):
                     self._expected_audio = fields[2] != "none"
                 continue
@@ -202,7 +211,8 @@ class YtdlpWorker(_api.QThread):
                 self._enter_download_phase()
                 try:
                     th, w, h, abr = (line.split("@@META@@", 1)[1].split("\t") + ["", "", "", ""])[:4]
-                    if th and th != "NA":
+                    if th and th != "NA" and not self._thumb_emitted:
+                        self._thumb_emitted = True
                         self.thumb_sig.emit(iid, th)
                     if not clean_res_str:
                         if is_audio_only and abr and abr != "NA":
@@ -219,16 +229,18 @@ class YtdlpWorker(_api.QThread):
             # загрузчик yt-dlp), поэтому строк @@@ нет — реальный процент берём из
             # ffmpeg-строк «frame=… time=HH:MM:SS… speed=Nx» относительно длины
             # отрезка. Отрицательный time (стартовый префрейм) regex не ловит —
-            # пропускаем. Эти строки НЕ льём в лог, чтобы не спамить консоль.
-            if (getattr(self, "_section_dur", None) and "time=" in line
-                    and ("frame=" in line or "size=" in line)):
+            # пропускаем. Эти строки НЕ льём в лог, чтобы не спамить консоль и не
+            # забивать 40-строчный tail.
+            if ((getattr(self, "_section_dur", None) or getattr(self, "_is_section", False))
+                    and "time=" in line and ("frame=" in line or "size=" in line)):
+                self._enter_download_phase()
+                self._last_real_progress = _api.time.time()
+                sec_dur = getattr(self, "_section_dur", None)
                 m = _api.re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
-                if m:
+                if m and sec_dur:
                     t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-                    pct = max(0.0, min(99.9, t / self._section_dur * 100.0))
+                    pct = max(0.0, min(99.9, t / sec_dur * 100.0))
                     sp = _api.re.search(r"speed=\s*([\d.]+x)", line)
-                    self._enter_download_phase()
-                    self._last_real_progress = _api.time.time()
                     self._last_pct = pct
                     self.progress_sig.emit(
                         self._iid, pct,
@@ -240,6 +252,10 @@ class YtdlpWorker(_api.QThread):
             tail.append(line)
             self.log_sig.emit(line)
             low = line.lower()
+            if "[download] destination:" in low:
+                # Новый поток (например, аудиопоток после видеопотока): сбрасываем
+                # монотонную полку _last_pct, чтобы прогресс не залипал на 100%.
+                self._last_pct = 0.0
             if not out_fullpath and "has already been downloaded" in low:
                 # Файл уже на месте — yt-dlp пропускает скачивание и НЕ печатает
                 # after_move (@@PATH@@). Достаём путь из самой строки, иначе
@@ -461,19 +477,38 @@ class YtdlpWorker(_api.QThread):
                 # Kodik временно не отвечает) — как и с TikTok, повтор почти
                 # всегда лечит: до 3 попыток с короткой паузой перед сдачей.
                 KODIK_MAX = 3
+                is_known_embed = _api.is_animego_site(url) or _api.is_dreamerscast_site(url)
                 for kodik_try in range(1, KODIK_MAX + 1):
+                    net_failed = False
                     try:
                         kodik = _api.resolve_kodik(url, want_height=want_h, proxy=proxy,
                                               episode=ep, translation=tr,
-                                              log_fn=self.log_sig.emit)
+                                              log_fn=self.log_sig.emit,
+                                              raise_on_network=True)
+                    except TypeError:
+                        # Совместимость с тестами/подменённым resolve_kodik без raise_on_network
+                        try:
+                            kodik = _api.resolve_kodik(url, want_height=want_h, proxy=proxy,
+                                                  episode=ep, translation=tr,
+                                                  log_fn=self.log_sig.emit)
+                        except Exception as e:
+                            self.log_sig.emit(f"Kodik resolve error: {e}")
+                            kodik = {}
+                            net_failed = True
                     except Exception as e:
                         self.log_sig.emit(f"Kodik resolve error: {e}")
                         kodik = {}
+                        net_failed = True
                     if kodik or not self.is_running:
+                        break
+                    # Повторяем только при сетевом исключении или на известных
+                    # Kodik/Dream Cast сайтах; «iframe не найден» на обычном сайте
+                    # не является временным сбоем.
+                    if not net_failed and not is_known_embed:
                         break
                     if kodik_try < KODIK_MAX:
                         self.log_sig.emit(
-                            f"Плеер: пустой ответ — повтор {kodik_try}/{KODIK_MAX}…")
+                            f"Плеер: сбой ответа — повтор {kodik_try}/{KODIK_MAX}…")
                         self._sleep_interruptible(1.5)
             if kodik:
                 player = kodik.get('name') or 'Kodik'
@@ -497,6 +532,8 @@ class YtdlpWorker(_api.QThread):
             # download-sections — уникальное имя на каждый отрезок
             section_arg = None
             self._section_dur = None   # длительность отрезка → % прогресса ffmpeg
+            self._section_start = None
+            self._is_section = False
             start_s = self.c.get('start_s')
             end_s = self.c.get('end_s')
             source_duration = self.c.get('source_duration')
@@ -508,8 +545,13 @@ class YtdlpWorker(_api.QThread):
                 e_val = int(end_s) if (end_s and end_s > s_val) else None
                 if (s_val and s_val > 0) or e_val:
                     section_arg = f"*{s_val}-{e_val if e_val else 'inf'}"
+                    self._is_section = True
                     if e_val:
                         self._section_dur = float(e_val - s_val)
+                    else:
+                        self._section_start = s_val
+                        if source_duration and source_duration > s_val:
+                            self._section_dur = float(source_duration - s_val)
                     s_tag = f"{s_val}s"
                     e_tag = f"{e_val}s" if e_val else "end"
                     outtmpl = _api.os.path.join(out_dir, f'%(title)s [{s_tag}-{e_tag}].%(ext)s')
@@ -525,12 +567,15 @@ class YtdlpWorker(_api.QThread):
                 ep_tag = f" - {ep} серия" if ep else ""
                 outtmpl = _api.os.path.join(out_dir, f"{slug}{ep_tag} [{kodik['height']}p].%(ext)s")
 
+            import app_paths as _app_paths
             cmd = base + [
                 # Вывод в PIPE читаем как UTF-8; без этого yt-dlp.exe пишет в
                 # cp1251 и путь из @@PATH@@ приходит кракозябрами.
                 "--encoding", "utf-8",
+                *_app_paths.ytdlp_cache_args(),
                 "--newline", "--no-playlist", "--no-mtime", "--progress",
                 "--socket-timeout", "30", "--windows-filenames",
+                "--trim-filenames", "150",
                 # Устойчивость к обрывам соединения (DPI/блокировки провайдера, ошибка 10054)
                 "--retries", "10", "--fragment-retries", "20",
                 "--extractor-retries", "5", "--retry-sleep", "3",
@@ -719,7 +764,7 @@ class YtdlpWorker(_api.QThread):
 
             if self.c.get('sub_lang') and self.c['sub_lang'] != 'Выкл':
                 cmd += ["--write-subs", "--sub-langs",
-                        "all" if self.c['sub_lang'] == 'all' else self.c['sub_lang']]
+                        "all,-live_chat" if self.c['sub_lang'] == 'all' else self.c['sub_lang']]
 
             if section_arg:
                 cmd += ["--download-sections", section_arg]
@@ -761,13 +806,13 @@ class YtdlpWorker(_api.QThread):
                         or "jsondecodeerror" in j or "expecting value" in j)
 
             def _resolved():
-                """Готовый файл этой загрузки: путь из after_move (@@PATH@@)
-                или строки 'has already been downloaded'."""
+                """Готовый файл этой загрузки: путь из after_move (@@PATH@@),
+                строки 'has already been downloaded' или свежесозданный медиафайл."""
                 if rc not in (0, None):
                     return ""
                 if out_fullpath and _api.os.path.isfile(out_fullpath):
                     return out_fullpath
-                return ""
+                return self._find_recent_output(out_dir)
 
             TT_MAX = 20
             tt_try = 0
@@ -805,15 +850,22 @@ class YtdlpWorker(_api.QThread):
                     cmd_fallback, iid, is_audio_only)
 
             # Ошибка проверки TLS-сертификата: повторяем с --no-check-certificate
-            # только после явной SSL-ошибки и с предупреждением в лог.
+            # ТОЛЬКО если пользователь явно включил опцию в настройках, и ОБЯЗАТЕЛЬНО
+            # убираем --cookies, чтобы не отправлять сессионные куки при подмене сертификата.
             if (self.is_running and "--no-check-certificate" not in cmd
                     and not _resolved() and is_ssl_error(" ".join(tail))):
-                self.log_sig.emit(
-                    "ВНИМАНИЕ: ошибка проверки TLS-сертификата — повтор без проверки "
-                    "(--no-check-certificate)…")
-                cmd = self._insert_before_url(cmd, ["--no-check-certificate"])
-                rc, out_fullpath, clean_res_str, tail = self._exec_ytdlp(
-                    cmd, iid, is_audio_only)
+                if self.c.get("allow_insecure_tls"):
+                    self.log_sig.emit(
+                        "ВНИМАНИЕ: ошибка проверки TLS-сертификата — повтор без проверки "
+                        "(--no-check-certificate, cookies отключены для безопасности)…")
+                    cmd = self._insert_before_url(
+                        strip_cookies_arg(cmd), ["--no-check-certificate"])
+                    rc, out_fullpath, clean_res_str, tail = self._exec_ytdlp(
+                        cmd, iid, is_audio_only)
+                else:
+                    self.log_sig.emit(
+                        "ВНИМАНИЕ: ошибка проверки TLS-сертификата. Автоповтор без проверки TLS "
+                        "отключён для защиты cookies (при необходимости включите в Настройках → Основное).")
 
             # DNS провайдера не отдал адрес (подмена/блокировка: getaddrinfo
             # 11001/11003), хотя сам сайт доступен. Повторяем через локальный
@@ -843,7 +895,7 @@ class YtdlpWorker(_api.QThread):
                 self.error_sig.emit(iid, "Остановлено")
                 self.log_sig.emit("Загрузка отменена.")
             else:
-                self.error_sig.emit(iid, err_msg[:200])
+                self.error_sig.emit(iid, err_msg)
                 self.log_sig.emit(f"Ошибка: {err_msg}")
             self._emit_hints(err_msg)
         finally:
@@ -866,6 +918,7 @@ class YtdlpWorker(_api.QThread):
                     continue
                 low = name.lower()
                 is_partial = (low.endswith(".part") or low.endswith(".ytdl")
+                              or low.endswith(".incomplete") or ".incomplete-" in low
                               or ".fdash" in low or ".fhls" in low)
                 if is_partial and name.startswith(prefix):
                     try: _api.os.remove(_api.os.path.join(out_dir, name))
@@ -945,7 +998,7 @@ class YtdlpWorker(_api.QThread):
             self.log_sig.emit(
                 "  Нажмите «Обновить yt-dlp» в настройках программы (или обновите "
                 "bin/yt-dlp.exe командой `yt-dlp --update-to nightly`).")
-        if ("[vk]" in low or "vkvideo" in low) and (
+        elif ("[vk]" in low or "vkvideo" in low) and (
                 "registered users" in low or "login required" in low):
             self.log_sig.emit(
                 "СОВЕТ (VK): новый веб-плеер VK не отдаёт видео старому API "
@@ -991,7 +1044,7 @@ class YtdlpWorker(_api.QThread):
             self.log_sig.emit(
                 "СОВЕТ: DNS не отдал адрес сайта даже через DNS-over-HTTPS. "
                 "Проверьте подключение к интернету или укажите прокси.")
-        elif "Forbidden" in err_msg or "403" in err_msg:
+        elif "Forbidden" in err_msg or _api.re.search(r"HTTP Error 403|\b403\b", err_msg):
             u = self.c.get("url", "")
             if _api.host_matches(u, "tiktok.com"):
                 self.log_sig.emit("СОВЕТ: 403 на TikTok. Удалите/переименуйте cookies_tiktok.txt.")
@@ -999,7 +1052,7 @@ class YtdlpWorker(_api.QThread):
                 self.log_sig.emit("СОВЕТ: 403 на Instagram CDN. Ссылка устарела — откройте видео заново.")
             else:
                 self.log_sig.emit("СОВЕТ: 403 Forbidden. Возможно, нужны куки или ссылка устарела.")
-        elif "412" in err_msg or "Precondition Failed" in err_msg:
+        elif "Precondition Failed" in err_msg or _api.re.search(r"HTTP Error 412|\b412\b", err_msg):
             u = self.c.get("url", "")
             if _api.host_matches(u, "bilibili.com", "b23.tv"):
                 self.log_sig.emit("СОВЕТ: 412 на BiliBili — их анти-бот (риск-контроль) режет playurl для гостей.")

@@ -22,7 +22,11 @@ def ensure_packages(python, imports, packages, *, stopped, log):
 
 
 def ensure_runtime(settings, log, stopped):
-    python = Path(settings.karaoke_python or runtime_python())
+    import app_paths as _app_paths
+    raw_py = _app_paths.decode_portable_path(settings.karaoke_python or "")
+    if raw_py and not _app_paths.path_drive_exists(raw_py):
+        raw_py = ""
+    python = Path(raw_py or runtime_python())
     if not python.is_file():
         uv = shutil.which("uv")
         if not uv:

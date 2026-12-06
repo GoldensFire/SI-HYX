@@ -17,10 +17,9 @@ import sys
 import time
 from pathlib import Path
 
-if sys.platform.startswith("win"):
-    _CONFIG_DIR = os.path.join(os.getenv('APPDATA') or str(Path.home()), "unified_media_tool")
-else:
-    _CONFIG_DIR = os.path.join(str(Path.home()), ".unified_media_tool")
+import app_paths as _app_paths
+
+_CONFIG_DIR = _app_paths.config_dir()
 
 # Та же папка, что config.CONFIG_DIR (config не импортируется: он тянет PyQt6).
 JOURNAL_PATH = os.path.join(_CONFIG_DIR, "photo_ai_images.json")

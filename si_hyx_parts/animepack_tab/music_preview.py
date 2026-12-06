@@ -68,7 +68,8 @@ class MusicPreview(QDialog):
         self.player.setAudioOutput(self.audio)
         self.audio.setVolume(.7)
         layout = QVBoxLayout(self)
-        self.label = QLabel("Выберите исходную песню. Модели и кеш хранятся в ~/.cache/si-hyx-chiptune.")
+        import app_paths as _app_paths
+        self.label = QLabel(f"Выберите исходную песню. Модели и кеш хранятся в {_app_paths.chiptune_cache_dir()}.")
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self.choose = QPushButton("Выбрать музыкальный файл…")

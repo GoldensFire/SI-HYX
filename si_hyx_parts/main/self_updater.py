@@ -298,29 +298,46 @@ def _verify_copied_bin(src_bin: str, dst_bin: str) -> str:
 
 
 def _relaunch_app(app_exe: str, dst_dir: str, launch_task: str,
-                  launch_xml: str, log_fn) -> None:
+                  launch_xml: str, log_fn, skip_schtasks: bool = False) -> bool:
+    """Перезапускает установленный app_exe. Возвращает True, если использовался schtasks."""
     if not os.path.isfile(app_exe):
         log_fn(f"Relaunch skipped: target exe missing: {app_exe}")
-        return
-    launched = False
-    if sys.platform.startswith("win") and launch_task and launch_xml:
-        try:
-            if register_and_run_task(launch_task, launch_xml, app_exe, working_dir=dst_dir):
-                log_fn("Relaunch task triggered.")
-                launched = True
-                time.sleep(2.0)
-                _delete_task_silent(launch_task)
-        except Exception as e:
-            log_fn(f"Relaunch XML task failed: {e}")
-    if not launched:
+        return False
+
+    def _try_popen() -> bool:
         try:
             DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
             NEWGRP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             subprocess.Popen([app_exe], cwd=dst_dir,
                              creationflags=DETACHED | NEWGRP, close_fds=True)
-            log_fn("Relaunch started via Popen fallback.")
+            log_fn("Relaunch started via detached Popen.")
+            return True
         except Exception as e:
-            log_fn(f"Relaunch Popen fallback failed: {e}")
+            log_fn(f"Relaunch Popen failed: {e}")
+            return False
+
+    def _try_task() -> bool:
+        if not (sys.platform.startswith("win") and launch_task and launch_xml):
+            return False
+        try:
+            if register_and_run_task(launch_task, launch_xml, app_exe, working_dir=dst_dir):
+                log_fn("Relaunch task triggered.")
+                time.sleep(2.0)
+                _delete_task_silent(launch_task)
+                return True
+        except Exception as e:
+            log_fn(f"Relaunch XML task failed: {e}")
+        return False
+
+    if skip_schtasks:
+        if _try_popen():
+            return False
+        return _try_task()
+
+    if _try_task():
+        return True
+    _try_popen()
+    return False
 
 
 def execute_update_job(job: dict, status_cb=None) -> int:
@@ -337,6 +354,8 @@ def execute_update_job(job: dict, status_cb=None) -> int:
     launch_xml = job.get("launch_xml", "")
     app_pid = int(job.get("app_pid", 0) or 0)
     mode = str(job.get("mode", "full") or "full")
+    skip_schtasks = bool(job.get("skip_schtasks", False))
+    used_schtasks = not skip_schtasks
     leaf = os.path.basename(app_exe) if app_exe else "SI-HYX.exe"
 
     def log_fn(msg: str):
@@ -423,11 +442,11 @@ def execute_update_job(job: dict, status_cb=None) -> int:
                     # 1) _internal первым
                     if os.path.isdir(src_int):
                         _sync_tree_mirror(src_int, dst_int)
-                    # 2) Остальные файлы и папки корня (кроме _internal, backup и самого exe)
+                    # 2) Остальные файлы и папки корня (кроме _internal, backup, data и самого exe)
                     _copy_tree_merge(
                         src_root,
                         dst_dir,
-                        exclude_top={"_internal", ".sihyx_update_backup", leaf},
+                        exclude_top={"_internal", ".sihyx_update_backup", "data", leaf},
                     )
                     # 3) exe — последним
                     src_exe = os.path.join(src_root, leaf)
@@ -477,9 +496,11 @@ def execute_update_job(job: dict, status_cb=None) -> int:
                 except OSError:
                     pass
 
-        # Перезапуск строго установленного app_exe (НЕ из %TEMP%).
+        # Перезапуск строго установленного app_exe (НЕ из staging/TEMP).
         if os.path.isfile(app_exe):
-            _relaunch_app(app_exe, dst_dir, launch_task, launch_xml, log_fn)
+            if _relaunch_app(app_exe, dst_dir, launch_task, launch_xml, log_fn,
+                             skip_schtasks=skip_schtasks):
+                used_schtasks = True
         else:
             msg = (
                 f"После обновления отсутствует {app_exe} (вероятно, удалён антивирусом). "
@@ -502,8 +523,9 @@ def execute_update_job(job: dict, status_cb=None) -> int:
                     os.remove(p)
                 except OSError:
                     pass
-        _delete_task_silent(launch_task)
-        _delete_task_silent(task_name)
+        if used_schtasks:
+            _delete_task_silent(launch_task)
+            _delete_task_silent(task_name)
 
 
 def run_apply_update_cli(job_path: str) -> int:

@@ -97,11 +97,12 @@ from pixiv_art_api import MIN_BOOKMARKS as PIXIV_MIN_BOOKMARKS
 from shikimori_api import (franchise_parts_index, index_base_from_statuses_stats,
                            index_favorites_factor, popularity_index)
 
+import app_paths as _app_paths
 try:
     from config import FFMPEG, FFPROBE, CREATE_NO_WINDOW, CONFIG_DIR
 except Exception:  # pragma: no cover — модуль должен жить и без приложения
-    FFMPEG, FFPROBE, CREATE_NO_WINDOW = "ffmpeg", "ffprobe", 0
-    CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".unified_media_tool")
+    from ffmpeg_env import FFMPEG, FFPROBE, CREATE_NO_WINDOW
+    CONFIG_DIR = _app_paths.config_dir()
 
 SIQ_NS = "https://github.com/VladimirKhil/SI/blob/master/assets/siq_5.xsd"
 
@@ -268,7 +269,7 @@ _MIN_AUDIO_BYTES = 4096
 # использованные скриншоты складываются в отдельный файл рядом с настройками
 # (см. галочку «Не повторять кадры из прошлых паков»). Хранится только список
 # ссылок; при переполнении выбрасываются самые старые.
-FRAMES_HISTORY_FILE = os.path.join(CONFIG_DIR, "animepack_frames_used.json")
+FRAMES_HISTORY_FILE = os.path.join(_app_paths.db_dir(), "animepack_frames_used.json")
 FRAME_HISTORY_LIMIT = 20_000
 
 # ── Кэш каталога Shikimori ───────────────────────────────────────────────────
@@ -278,7 +279,7 @@ FRAME_HISTORY_LIMIT = 20_000
 # индекс популярности) складываются в файл рядом с настройками и живут там,
 # пока не нажата кнопка «Обновить базу» — срока годности у кэша нет нарочно
 # (просьба пользователя: «один раз сделал — и в кэше пусть хранится»).
-SHIKI_CACHE_FILE = os.path.join(CONFIG_DIR, "animepack_shikimori_db.json")
+SHIKI_CACHE_FILE = os.path.join(_app_paths.db_dir(), "animepack_shikimori_db.json")
 # Сколько наборов фильтров держим одновременно: у каждого свой мешок карточек,
 # и без предела файл рос бы с каждым сдвигом года или галочкой типа.
 SHIKI_CACHE_BUCKETS = 4

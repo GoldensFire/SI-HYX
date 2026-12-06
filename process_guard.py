@@ -12,10 +12,13 @@ Windows Job Object с JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE гарантирует,
 import ctypes
 from ctypes import wintypes
 import os
+import shutil
 import sys
 import tempfile
 import threading
 import time
+
+import app_paths as _app_paths
 
 _JOB_LOCK = threading.Lock()
 _JOB_HANDLE = None
@@ -138,16 +141,30 @@ def assign_to_job(proc):
                 pass
 
 
+_PORTABLE_STALE_DIR_PREFIXES = (
+    "sihyx_",
+    "si-hyx-",
+    "sigame_",
+    "photo_export_",
+    "playwright_chromiumdev_profile-",
+)
+
+
 def cleanup_stale_temp_files(dirs=None, max_age_s=86400):
-    """Удаляет осиротевшие .sihyx_tmp_* (в TEMP и указанных папках экспорта)
-    и sihyx_graph_*.txt (в TEMP), если они старше max_age_s секунд."""
+    """Удаляет осиротевшие .sihyx_tmp_* (в TEMP, data/tmp и указанных папках
+    экспорта), sihyx_graph_*.txt и (внутри data/tmp) старые рабочие подпапки,
+    если они старше max_age_s секунд."""
     now = time.time()
     cutoff = now - max(0.0, float(max_age_s))
     tmp_dir = tempfile.gettempdir()
+    portable_tmp = _app_paths.temp_dir() if (_app_paths.IS_PORTABLE and _app_paths.DATA_DIR) else ""
+    portable_tmp_norm = (
+        os.path.normcase(os.path.abspath(portable_tmp)) if portable_tmp else ""
+    )
     seen = set()
     targets = []
 
-    def _add(d, include_graph):
+    def _add(d, include_graph, clean_subdirs=False):
         if not d:
             return
         try:
@@ -157,18 +174,34 @@ def cleanup_stale_temp_files(dirs=None, max_age_s=86400):
         if norm in seen or not os.path.isdir(norm):
             return
         seen.add(norm)
-        targets.append((norm, include_graph))
+        targets.append((norm, include_graph, clean_subdirs))
 
-    _add(tmp_dir, True)
+    _add(tmp_dir, True, bool(portable_tmp_norm and os.path.normcase(os.path.abspath(tmp_dir)) == portable_tmp_norm))
+    if portable_tmp:
+        _add(portable_tmp, True, True)
+    orig_tmp = _app_paths.orig_temp_dir()
+    if orig_tmp:
+        _add(orig_tmp, True, False)
     for d in (dirs or ()):
-        _add(d, False)
+        _add(d, False, False)
 
     removed = 0
-    for folder, include_graph in targets:
+    for folder, include_graph, clean_subdirs in targets:
         try:
             with os.scandir(folder) as it:
                 for entry in it:
                     name = entry.name
+                    if clean_subdirs and name.lower() != "update":
+                        try:
+                            if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
+                                if name.lower().startswith(_PORTABLE_STALE_DIR_PREFIXES):
+                                    st = entry.stat(follow_symlinks=False)
+                                    if st.st_mtime <= cutoff:
+                                        shutil.rmtree(entry.path, ignore_errors=True)
+                                        removed += 1
+                                continue
+                        except OSError:
+                            continue
                     match = name.startswith(".sihyx_tmp_") or (
                         include_graph and name.startswith("sihyx_graph_") and name.endswith(".txt")
                     )

@@ -7,8 +7,8 @@ import tabs as _api
 
 class YtdlpTab(_api.QWidget):
     MAX_CONCURRENT_DOWNLOADS = 3
-    thumb_sig = _api.pyqtSignal(str, _api.QIcon)
-    kodik_info_sig = _api.pyqtSignal(object, int, str, int)  # (озвучки, число серий, тек.озвучка, тек.серия)
+    thumb_sig = _api.pyqtSignal(str, object)
+    kodik_info_sig = _api.pyqtSignal(str, object, int, str, int)  # (url, озвучки, число серий, тек.озвучка, тек.серия)
     kodik_err_sig = _api.pyqtSignal(str, str)  # (url, error_msg)
 
     def __init__(self, main_win):
@@ -19,7 +19,9 @@ class YtdlpTab(_api.QWidget):
         self.active_workers: dict = {}  # iid → YtdlpWorker, O(1) поиск
         self._dl_queue: list = []       # очередь конфигов, ожидающих слот загрузки
         self._dl_pct: dict = {}         # iid → последний % загрузки (для прогресса в таскбаре)
-        self._kodik_last_url = ""       # для какой ссылки уже подгружены списки
+        self._kodik_last_url = ""       # для какой ссылки уже запрошены списки
+        self._kodik_populated_url = ""  # для какой ссылки реально заполнены выпадашки
+        self._user_edited_timings = False
 
         self.fetch_timer = _api.QTimer()
         self.fetch_timer.setSingleShot(True)
@@ -267,14 +269,26 @@ class YtdlpTab(_api.QWidget):
 
     def _spin_to_sliders(self):
         try:
-            start_s = self.ts[0].value()*3600 + self.ts[1].value()*60 + self.ts[2].value()
-            end_s = self.te[0].value()*3600 + self.te[1].value()*60 + self.te[2].value()
-            maxv = max(self.slider_start.maximum(), 1)
-            start_s = max(0, min(start_s, maxv))
-            end_s = max(0, min(end_s, self.slider_end.maximum()))
-            if end_s < start_s: end_s = start_s
+            self._user_edited_timings = True
+            raw_start = self.ts[0].value()*3600 + self.ts[1].value()*60 + self.ts[2].value()
+            raw_end = self.te[0].value()*3600 + self.te[1].value()*60 + self.te[2].value()
+            max_start = max(self.slider_start.maximum(), 1)
+            max_end = max(self.slider_end.maximum(), 1)
+            start_s = max(0, min(raw_start, max_start))
+            if start_s != raw_start:
+                self._fill_time_boxes(start_s, self.ts)
+            if raw_end == 0:
+                # 00:00:00 в «По:» означает «до конца видео» — ставим ползунок в конец
+                end_slider = self.slider_end.maximum()
+            else:
+                end_s = max(0, min(raw_end, max_end))
+                if end_s < start_s:
+                    end_s = start_s
+                if end_s != raw_end:
+                    self._fill_time_boxes(end_s, self.te)
+                end_slider = end_s
             self.slider_start.blockSignals(True); self.slider_end.blockSignals(True)
-            self.slider_start.setValue(start_s); self.slider_end.setValue(end_s)
+            self.slider_start.setValue(start_s); self.slider_end.setValue(end_slider)
             self.slider_start.blockSignals(False); self.slider_end.blockSignals(False)
         except Exception: pass
 
@@ -294,8 +308,10 @@ class YtdlpTab(_api.QWidget):
         boxes[0].setValue(h); boxes[1].setValue(m); boxes[2].setValue(s)
         for box in boxes: box.blockSignals(False)
 
-    def _slider_to_spins(self):
+    def _slider_to_spins(self, _value=None, *, user=True):
         try:
+            if user:
+                self._user_edited_timings = True
             start_s = self.slider_start.value()
             end_s = self.slider_end.value()
             if end_s < start_s:
@@ -304,6 +320,21 @@ class YtdlpTab(_api.QWidget):
             self._fill_time_boxes(start_s, self.ts)
             self._fill_time_boxes(end_s, self.te)
         except Exception: pass
+
+    def _reset_kodik_combos(self):
+        self._kodik_last_url = ""
+        self._kodik_populated_url = ""
+        try:
+            self.kodik_ep.blockSignals(True)
+            self.kodik_ep.clear()
+            self.kodik_ep.addItem("—")
+            self.kodik_ep.blockSignals(False)
+            self.kodik_trans.blockSignals(True)
+            self.kodik_trans.clear()
+            self.kodik_trans.addItem("—")
+            self.kodik_trans.blockSignals(False)
+        except Exception:
+            pass
 
     def _on_url_edited(self):
         self.fetch_timer.start()
@@ -316,6 +347,7 @@ class YtdlpTab(_api.QWidget):
             self._timing_url = url
             self._source_duration = None
             self._source_url = ""
+            self._reset_kodik_combos()
             self._clear_timings()
         ts = _api.parse_youtube_start_seconds(url) if url else None
         self._url_start_s = ts
@@ -327,6 +359,7 @@ class YtdlpTab(_api.QWidget):
             self.slider_start.setValue(ts)
             if self.slider_end.value() < ts:
                 self.slider_end.setValue(self.slider_end.maximum())
+            self._user_edited_timings = False
             self.main.log(f"Ссылка содержит тайминг: качаю с {ts} сек.")
 
     @staticmethod
@@ -348,7 +381,7 @@ class YtdlpTab(_api.QWidget):
                     tr = info.get("translations") or []
                     if tr:
                         self.kodik_info_sig.emit(
-                            tr, int(info.get("episodes", 0)),
+                            u, tr, int(info.get("episodes", 0)),
                             info.get("cur_translation", "") or "",
                             int(info.get("cur_episode", 0) or 0))
                     elif _api.is_animego_site(u):
@@ -364,9 +397,14 @@ class YtdlpTab(_api.QWidget):
             except Exception: pass
             try: self.info_worker.error.disconnect()
             except Exception: pass
-        self.info_worker = _api.InfoWorker(
-            url, proxy=self.proxy_edit.text().strip(),
-            cookie_path=self.cookie_edit.text().strip())
+        allow_insecure = bool(getattr(self.main, '_ytdlp_allow_insecure_tls', False))
+        iw_kwargs = {
+            'proxy': self.proxy_edit.text().strip(),
+            'cookie_path': self.cookie_edit.text().strip(),
+        }
+        if allow_insecure:
+            iw_kwargs['allow_insecure_tls'] = True
+        self.info_worker = _api.InfoWorker(url, **iw_kwargs)
         worker = self.info_worker
         self._info_workers.add(worker)
         worker.finished.connect(lambda w=worker: self._info_workers.discard(w))
@@ -381,9 +419,11 @@ class YtdlpTab(_api.QWidget):
         txt = self.kodik_ep.currentText().strip()
         return int(txt) if txt.isdigit() else None
 
-    def _populate_kodik(self, translations, episodes, cur_translation, cur_episode):
+    def _populate_kodik(self, url, translations, episodes, cur_translation, cur_episode):
         """Заполняет выпадашки серий и озвучек (только выбор, не ввод).
         По умолчанию выбирает то, что отмечено в плеере; иначе — первый пункт."""
+        if url != self.url_edit.text().strip():
+            return
         try:
             self.kodik_trans.blockSignals(True)
             self.kodik_trans.clear()
@@ -402,6 +442,7 @@ class YtdlpTab(_api.QWidget):
             ep_idx = self.kodik_ep.findText(str(cur_episode)) if cur_episode else -1
             self.kodik_ep.setCurrentIndex(ep_idx if ep_idx >= 0 else 0)
             self.kodik_ep.blockSignals(False)
+            self._kodik_populated_url = url
 
             self.main.log(f"Kodik: озвучек {len(translations)}, серий {episodes}. "
                           f"Выбрано: серия {self.kodik_ep.currentText()}, "
@@ -420,10 +461,24 @@ class YtdlpTab(_api.QWidget):
         self._source_url = self.info_worker.url if self.info_worker else self.url_edit.text().strip()
         try:
             if duration > 0:
-                self.slider_start.setRange(0, duration); self.slider_end.setRange(0, duration)
-                start_val = min(self._url_start_s, duration) if self._url_start_s else 0
-                self.slider_start.setValue(start_val); self.slider_end.setValue(duration)
-                self._slider_to_spins()
+                if self._user_edited_timings:
+                    cur_start = min(self.get_sec(self.ts), duration)
+                    raw_end = self.get_sec(self.te)
+                    end_val = duration if (raw_end == 0 or raw_end >= duration) else max(cur_start, raw_end)
+                    self.slider_start.blockSignals(True); self.slider_end.blockSignals(True)
+                    self.slider_start.setRange(0, duration); self.slider_end.setRange(0, duration)
+                    self.slider_start.setValue(cur_start); self.slider_end.setValue(end_val)
+                    self.slider_start.blockSignals(False); self.slider_end.blockSignals(False)
+                    self._fill_time_boxes(cur_start, self.ts)
+                    if raw_end > 0:
+                        self._fill_time_boxes(end_val, self.te)
+                else:
+                    self.slider_start.blockSignals(True); self.slider_end.blockSignals(True)
+                    self.slider_start.setRange(0, duration); self.slider_end.setRange(0, duration)
+                    start_val = min(self._url_start_s, duration) if self._url_start_s else 0
+                    self.slider_start.setValue(start_val); self.slider_end.setValue(duration)
+                    self.slider_start.blockSignals(False); self.slider_end.blockSignals(False)
+                    self._slider_to_spins(user=False)
         except Exception: pass
         try:
             self._populate_lang_combos(sub_langs or [], audio_langs or [])
@@ -457,6 +512,7 @@ class YtdlpTab(_api.QWidget):
 
     def _clear_timings(self):
         self._url_start_s = None
+        self._user_edited_timings = False
         for box in self.ts + self.te:
             box.blockSignals(True); box.setValue(0); box.blockSignals(False)
         self.slider_start.blockSignals(True); self.slider_start.setValue(0); self.slider_start.blockSignals(False)
@@ -629,7 +685,8 @@ class YtdlpTab(_api.QWidget):
 
         def on_thumb(iid_, thumb_url):
             if thumb_url:
-                self.pool.start(_api.RemoteThumbnailRunnable(thumb_url, iid_, self.thumb_sig))
+                px = self.proxy_edit.text().strip() if hasattr(self, 'proxy_edit') else ''
+                self.pool.start(_api.RemoteThumbnailRunnable(thumb_url, iid_, self.thumb_sig, proxy=px))
 
         w.progress_sig.connect(on_prog); w.finished_sig.connect(on_done)
         w.error_sig.connect(on_err); w.thumb_sig.connect(on_thumb)
@@ -658,14 +715,20 @@ class YtdlpTab(_api.QWidget):
             it.setData(0, _api.ITEM_STATUS_ROLE, 'proc')  # синяя подсветка «в работе»
             self.items[iid] = {'item': it, 'url': url, 'audio_only': bool(audio_only)}
 
+            quality_key = self.c_q.currentText() if hasattr(self, 'c_q') else '1080p'
+            merge_fmt = (self.c_c.currentText() if hasattr(self, 'c_c') else 'mp4') or 'mp4'
+            sub_lang = (self.c_s.currentText() if hasattr(self, 'c_s') else '') or 'Выкл'
+            audio_lang = (self.c_a.currentText() if hasattr(self, 'c_a') else '') or 'Original'
+            force_kf = bool(self.chk_k.isChecked()) if hasattr(self, 'chk_k') else False
             config = {
                 'iid': iid, 'url': url,
-                'fmt': _api.FORMAT_OPTIONS.get("1080p", 'bestvideo[height<=1080]+bestaudio/best'),
-                'outdir': outdir, 'merge': 'mp4', 'sub_lang': 'Выкл',
-                'audio': 'Original', 'force_kf': True,
+                'fmt': _api.FORMAT_OPTIONS.get(quality_key, 'bestvideo[height<=1080]+bestaudio/best'),
+                'outdir': outdir, 'merge': merge_fmt, 'sub_lang': sub_lang,
+                'audio': audio_lang, 'force_kf': force_kf,
                 'audio_only': bool(audio_only),
                 'cookie_path': self.cookie_edit.text().strip() if hasattr(self, 'cookie_edit') else '',
                 'proxy': self.proxy_edit.text().strip() if hasattr(self, 'proxy_edit') else '',
+                'allow_insecure_tls': bool(getattr(self.main, '_ytdlp_allow_insecure_tls', False)),
             }
             self._start_download(config)
             self.main.log(f"Загрузка добавлена: {url}")
@@ -710,9 +773,9 @@ class YtdlpTab(_api.QWidget):
             чтобы падающее извлечение не выглядело как «что-то грузится»."""
         try:
             vals = [v for v in self._dl_pct.values() if v is not None]
-            real = [v for v in vals if v > 0]
-            if real:
-                self.main.set_taskbar_progress(int(sum(real) / len(real)), 100)
+            if any(v > 0 for v in vals):
+                known = [v for v in vals if v >= 0]
+                self.main.set_taskbar_progress(int(sum(known) / len(known)), 100)
             elif any(v < 0 for v in vals):
                 self.main.set_taskbar_progress(0, 100)  # 0 → неопределённый режим
             else:
@@ -740,8 +803,13 @@ class YtdlpTab(_api.QWidget):
         start = self.get_sec(self.ts) or None
         end = self.get_sec(self.te) or None
         duration = self._source_duration if self._source_url == url else None
+        if start and duration and start >= duration:
+            start = None
+        if end and start and end <= start:
+            end = None
         if not start and duration and end and end >= duration:
             end = None
+        kodik_match = (self._kodik_populated_url == url)
         return {
             'iid': iid, 'url': url, 'fmt': _api.FORMAT_OPTIONS.get(self.c_q.currentText(), 'best'),
             'outdir': self.out.text(), 'merge': self.c_c.currentText(), 'sub_lang': self.c_s.currentText(),
@@ -750,8 +818,12 @@ class YtdlpTab(_api.QWidget):
             'audio_only': bool(audio_only),
             'cookie_path': self.cookie_edit.text().strip(),
             'proxy': self.proxy_edit.text().strip(),
-            'kodik_episode': self._kodik_episode_value(),
-            'kodik_translation': (lambda t: "" if t in ("", "—") else t)(self.kodik_trans.currentText().strip()),
+            'allow_insecure_tls': bool(getattr(self.main, '_ytdlp_allow_insecure_tls', False)),
+            'kodik_episode': self._kodik_episode_value() if kodik_match else None,
+            'kodik_translation': (
+                (lambda t: "" if t in ("", "—") else t)(self.kodik_trans.currentText().strip())
+                if kodik_match else ""
+            ),
         }
 
     def _launch_download(self, config):
@@ -860,6 +932,10 @@ class YtdlpTab(_api.QWidget):
             if entry and isinstance(entry, dict):
                 it = entry.get('item')
                 if it and isinstance(it, _api.QTreeWidgetItem):
+                    if isinstance(icon, _api.QImage):
+                        if icon.isNull():
+                            return
+                        icon = _api.QIcon(_api.QPixmap.fromImage(icon))
                     it.setIcon(0, icon)
         except Exception: pass
 

@@ -16,11 +16,12 @@ class UnifiedWindowSettingsMixin:
         """
         if getattr(self, "_http_srv", None) is not None:
             return
-        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
         win = self
         PORT = _api.HTTP_PORT
 
         class _Handler(BaseHTTPRequestHandler):
+            timeout = 30
             # Разрешаем только запросы из расширения браузера. Origin браузер
             # проставляет сам — со страницы его из JS не подделать, поэтому это
             # надёжно отсекает «любой сайт дёргает наши эндпоинты», не требуя
@@ -115,7 +116,8 @@ class UnifiedWindowSettingsMixin:
                 _safe_name, но явная проверка не зависит от его реализации."""
                 base = _api.os.path.realpath(out_dir)
                 full = _api.os.path.realpath(_api.os.path.join(base, _api.os.path.basename(filename)))
-                if not full.startswith(base + _api.os.sep):
+                prefix = base if base.endswith(_api.os.sep) else base + _api.os.sep
+                if not full.startswith(prefix):
                     raise ValueError("path traversal blocked")
                 return full
 
@@ -186,10 +188,35 @@ class UnifiedWindowSettingsMixin:
                         if _api.os.path.exists(out_path):
                             base_n, ext_n = _api.os.path.splitext(filename)
                             out_path = self._safe_out_path(out_dir, f"{base_n}_{int(_api.time.time())}{ext_n}")
-                        with _api.http_get(img_url, headers={"User-Agent": _api.USER_AGENT, "Referer": img_url}, timeout=30) as resp:
-                            img_bytes = resp.read(200 * 1024 * 1024)  # лимит 200 МБ
-                        with open(out_path, "wb") as fout:
-                            fout.write(img_bytes)
+                        max_img_bytes = 200 * 1024 * 1024  # лимит 200 МБ
+                        written = 0
+                        too_large = False
+                        try:
+                            with _api.http_get(img_url, headers={"User-Agent": _api.USER_AGENT, "Referer": img_url}, timeout=30) as resp, open(out_path, "wb") as fout:
+                                while True:
+                                    chunk = resp.read(65536)
+                                    if not chunk:
+                                        break
+                                    written += len(chunk)
+                                    if written > max_img_bytes:
+                                        too_large = True
+                                        break
+                                    fout.write(chunk)
+                        except Exception:
+                            try:
+                                if _api.os.path.exists(out_path):
+                                    _api.os.remove(out_path)
+                            except OSError:
+                                pass
+                            raise
+                        if too_large:
+                            try:
+                                if _api.os.path.exists(out_path):
+                                    _api.os.remove(out_path)
+                            except OSError:
+                                pass
+                            self.send_response(413); self._send_cors(); self.end_headers()
+                            self.wfile.write(b'{"ok":false,"error":"image too large"}'); return
                         win.url_from_browser.emit(f"__screenshot_saved__{out_path}", False)
                         self.send_response(200); self._send_cors()
                         self.send_header("Content-Type", "application/json"); self.end_headers()
@@ -229,7 +256,8 @@ class UnifiedWindowSettingsMixin:
                 pass
 
         try:
-            srv = HTTPServer(("127.0.0.1", PORT), _Handler)
+            srv = ThreadingHTTPServer(("127.0.0.1", PORT), _Handler)
+            srv.daemon_threads = True
         except OSError as e:
             self._http_srv = None
             self.log(f"Не удалось запустить сервер на :{PORT} ({e}). Возможно, порт занят.")
@@ -283,6 +311,49 @@ class UnifiedWindowSettingsMixin:
         self._keep_models_in_ram = bool(checked)
         try: self.tab_photo.inpaint.set_keep_models(self._keep_models_in_ram)
         except Exception: pass
+        try: self._save_settings_now()
+        except Exception: pass
+
+    def _set_ytdlp_allow_insecure_tls(self, checked: bool):
+        self._ytdlp_allow_insecure_tls = bool(checked)
+        try: self._save_settings_now()
+        except Exception: pass
+
+    def _apply_cache_limit_mb(self, total_mb: int, *, save: bool = True, prune: bool = False):
+        """Устанавливает общий лимит кэша обложек и медиа (МБ; 0 = авто)."""
+        val = max(0, int(total_mb or 0))
+        self._cache_limit_mb = val
+        half = (val // 2) if val > 0 else 0
+        for mod_name in ("poster_cache", "media_cache"):
+            try:
+                mod = __import__(mod_name)
+                if hasattr(mod, "set_limit_mb"):
+                    mod.set_limit_mb(half)
+            except Exception:
+                pass
+        if prune and val > 0:
+            def _do_prune():
+                for mod_name in ("poster_cache", "media_cache"):
+                    try:
+                        mod = __import__(mod_name)
+                        mod.prune()
+                    except Exception:
+                        pass
+            _api.threading.Thread(target=_do_prune, name="sihyx-cache-prune", daemon=True).start()
+        if save:
+            try: self._save_settings_now()
+            except Exception: pass
+
+    def _set_strict_tmp(self, checked: bool):
+        """Включает/выключает строгий режим временных файлов (data/tmp)."""
+        import app_paths as _app_paths
+        import config as _cfg
+        enabled = _app_paths.set_strict_tmp(bool(checked))
+        self._strict_tmp = bool(enabled)
+        try:
+            _cfg.TEMP_DIR = _api.tempfile.gettempdir()
+        except Exception:
+            pass
         try: self._save_settings_now()
         except Exception: pass
 
@@ -349,7 +420,7 @@ class UnifiedWindowSettingsMixin:
 
         # ── Правая прокручиваемая область со всеми секциями ───────────────────
         scroll = _api.QScrollArea(); scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(_api.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(_api.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         content = _api.QWidget(); content_l = _api.QVBoxLayout(content)
         content_l.setContentsMargins(4, 4, 8, 4); content_l.setSpacing(14)
         scroll.setWidget(content)
@@ -413,6 +484,351 @@ class UnifiedWindowSettingsMixin:
                             "Включите, если нужно тонко настроить тюнинг SVT-AV1, авто-подбор CRF по XPSNR "
                             "или ручной уровень качества AVIF."))
         add_row(sec_main, grp_enc, "обработка тюнинг метрика xpsnr cq level cq-level crf продвинутые расширенные")
+
+        grp_ytdlp_tls = _api.QGroupBox("Загрузки (yt-dlp) — безопасность TLS")
+        vyt = _api.QVBoxLayout(grp_ytdlp_tls)
+        chk_insecure_tls = _api.QCheckBox("Разрешить повтор без проверки TLS при SSL-ошибке (без cookies)")
+        chk_insecure_tls.setChecked(bool(getattr(self, "_ytdlp_allow_insecure_tls", False)))
+        chk_insecure_tls.toggled.connect(self._set_ytdlp_allow_insecure_tls)
+        vyt.addWidget(chk_insecure_tls)
+        vyt.addWidget(hint("Выкл (по умолч.): при ошибке проверки сертификата yt-dlp не отключает TLS автоматически. "
+                           "Включите только если антивирусный HTTPS-сканер или корпоративный прокси ломает сертификаты; "
+                           "в таком повторе cookies не передаются для защиты сессии."))
+        add_row(sec_main, grp_ytdlp_tls, "tls ssl сертификат certificate yt-dlp загрузки безопасность cookies")
+
+        # ══ Секция «Хранилище» (портативность, кэши, миграция) ═══════════════
+        sec_storage = make_section("Хранилище")
+        import app_paths as _app_paths
+        from si_hyx_parts.main import portability_migration as _pm
+
+        dlg_alive = {"v": True}
+        dlg.finished.connect(lambda *_: dlg_alive.__setitem__("v", False))
+
+        grp_mode = _api.QGroupBox("Режим хранения и перенос данных")
+        vmode = _api.QVBoxLayout(grp_mode)
+        is_port = bool(_app_paths.IS_PORTABLE and _app_paths.DATA_DIR)
+        mode_text = (
+            "<b>Портативный</b> — данные хранятся рядом с программой (<code>data/</code>)"
+            if is_port else
+            "<b>Системный</b> — данные хранятся в папках профиля Windows"
+        )
+        lbl_mode = _api.QLabel(mode_text)
+        lbl_mode.setWordWrap(True)
+        lbl_mode.setStyleSheet("color:#cdd6f4; font-size:12px;")
+        vmode.addWidget(lbl_mode)
+
+        lbl_path = _api.QLabel(f"Папка данных: {_app_paths.data_dir()}")
+        lbl_path.setWordWrap(True)
+        lbl_path.setTextInteractionFlags(_api.Qt.TextInteractionFlag.TextSelectableByMouse)
+        lbl_path.setStyleSheet("color:#a6adc8; font-size:11px;")
+        vmode.addWidget(lbl_path)
+
+        if _app_paths.PORTABLE_FALLBACK_REASON:
+            lbl_fb = _api.QLabel(
+                f"⚠ Портативный режим недоступен: {_app_paths.PORTABLE_FALLBACK_REASON}. "
+                "Используется системная папка."
+            )
+            lbl_fb.setWordWrap(True)
+            lbl_fb.setStyleSheet("color:#f9e2af; font-size:11px;")
+            vmode.addWidget(lbl_fb)
+
+        if _app_paths.is_in_onedrive(_app_paths.APP_DIR):
+            lbl_od = _api.QLabel(
+                "⚠ Папка программы находится в OneDrive — хранение кэшей и базы SQLite "
+                "внутри OneDrive может забить облако и вызывать блокировки файлов. "
+                "Рекомендуется перенести папку SI-HYX, например, в C:\\SI-HYX."
+            )
+            lbl_od.setWordWrap(True)
+            lbl_od.setStyleSheet("color:#f38ba8; font-size:11px;")
+            vmode.addWidget(lbl_od)
+
+        if is_port and _app_paths.is_removable_drive(_app_paths.DATA_DIR):
+            lbl_rem = _api.QLabel(
+                "ℹ Обнаружен съёмный диск (флешка): автоматический лимит кэша "
+                "обложек и медиа снижен до 1 ГБ."
+            )
+            lbl_rem.setWordWrap(True)
+            lbl_rem.setStyleSheet("color:#89b4fa; font-size:11px;")
+            vmode.addWidget(lbl_rem)
+
+        mode_btns = _api.QHBoxLayout()
+        btn_open_data = _api.QPushButton("Открыть папку")
+        btn_open_data.setIcon(_api.get_icon('fa5s.folder-open'))
+        btn_open_data.setToolTip("Открыть текущую папку данных в Проводнике")
+        btn_open_data.clicked.connect(
+            lambda: _api.QDesktopServices.openUrl(
+                _api.QUrl.fromLocalFile(_app_paths.data_dir())
+            )
+        )
+        mode_btns.addWidget(btn_open_data)
+
+        btn_import_data = _api.QPushButton("Импорт из папки…")
+        btn_import_data.setToolTip(
+            "Перенести настройки, базу и кэши из старой папки SI-HYX или её подпапки data/"
+        )
+        btn_import_data.clicked.connect(lambda: _pm.run_import_dialog(dlg))
+        mode_btns.addWidget(btn_import_data)
+
+        if is_port:
+            btn_switch_mode = _api.QPushButton("Системный режим")
+            btn_switch_mode.setToolTip("Создать маркер .use_system_data (папка data/ не удаляется)")
+            def _switch_to_system():
+                from PyQt6.QtWidgets import QMessageBox
+                from msgbox import msgbox_information, msgbox_question, msgbox_warning
+                ans = msgbox_question(
+                    dlg,
+                    "Переключить на системный режим",
+                    "Создать маркер .use_system_data, чтобы после перезапуска программа "
+                    "использовала папки профиля Windows (%APPDATA% / %USERPROFILE%)?\n\n"
+                    "Текущая папка data/ удалена НЕ будет.",
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+                if _pm.write_system_mode_marker(clean_empty_data=False):
+                    msgbox_information(
+                        dlg,
+                        "Режим изменён",
+                        "Системный режим включён. Перезапустите программу для применения.",
+                    )
+                else:
+                    msgbox_warning(
+                        dlg,
+                        "Ошибка",
+                        "Не удалось записать файл .use_system_data в папку программы.",
+                    )
+            btn_switch_mode.clicked.connect(_switch_to_system)
+            mode_btns.addWidget(btn_switch_mode)
+        else:
+            cand_data = _api.os.path.join(_app_paths.APP_DIR, "data")
+            can_write, _err = _app_paths.probe_dir_writable(cand_data)
+            btn_switch_mode = _api.QPushButton("В папку программы…")
+            btn_switch_mode.setEnabled(bool(can_write))
+            if not can_write:
+                btn_switch_mode.setToolTip("Нет прав записи в папку программы")
+            else:
+                btn_switch_mode.setToolTip(
+                    "Перенести данные из профиля Windows в папку data/ рядом с программой"
+                )
+            def _switch_to_portable():
+                from msgbox import msgbox_information
+                choice = _pm.show_migration_wizard(
+                    dlg, startup=False, target_data_dir=cand_data,
+                )
+                if choice == "migrated":
+                    _pm.remove_system_mode_marker()
+                    msgbox_information(
+                        dlg,
+                        "Перенос завершён",
+                        "Данные скопированы в папку программы и портативный режим включён.\n\n"
+                        "Перезапустите SI-HYX, чтобы начать работу из папки data/.",
+                    )
+            btn_switch_mode.clicked.connect(_switch_to_portable)
+            mode_btns.addWidget(btn_switch_mode)
+
+        mode_btns.addStretch(1)
+        vmode.addLayout(mode_btns)
+        vmode.addWidget(hint(
+            "В папке data/config/ хранятся ключи API и cookies. Перед передачей папки "
+            "программы другому человеку удалите data/ (или data/config/)."
+        ))
+        add_row(sec_storage, grp_mode,
+                "хранилище портативность portable data миграция перенос импорт onedrive флешка папка данных режим")
+
+        grp_tmp = _api.QGroupBox("Временные файлы")
+        vtmp = _api.QVBoxLayout(grp_tmp)
+        chk_strict_tmp = _api.QCheckBox(
+            "Хранить временные файлы в папке программы (без системного TEMP)"
+        )
+        chk_strict_tmp.setChecked(bool(_app_paths.is_strict_tmp()) if is_port else False)
+        chk_strict_tmp.setEnabled(is_port)
+        chk_strict_tmp.toggled.connect(self._set_strict_tmp)
+        vtmp.addWidget(chk_strict_tmp)
+        if is_port:
+            vtmp.addWidget(hint(
+                "Строгий zero-footprint режим: перенаправляет TEMP/TMP (ffmpeg, прокси, "
+                "распаковка, Playwright) в data/tmp/ и запускает автообновление напрямую без "
+                "Планировщика задач Windows. На USB-флешках может заметно замедлять работу "
+                "и требует 2–5 ГБ свободного места на носителе."
+            ))
+        else:
+            vtmp.addWidget(hint("Доступно только в портативном режиме."))
+        add_row(sec_storage, grp_tmp,
+                "временные файлы temp tmp data/tmp строгий режим zero-footprint флешка schtasks планировщик")
+
+        grp_size = _api.QGroupBox("Размер данных и лимит кэша")
+        vsz = _api.QVBoxLayout(grp_size)
+        lbl_breakdown = _api.QLabel("Подсчёт размера…")
+        lbl_breakdown.setWordWrap(True)
+        lbl_breakdown.setStyleSheet("color:#cdd6f4; font-size:12px;")
+        vsz.addWidget(lbl_breakdown)
+
+        lim_row = _api.QHBoxLayout()
+        lim_lbl = _api.QLabel("Лимит кэша обложек и медиа:")
+        lim_lbl.setStyleSheet("color:#cdd6f4; font-size:12px;")
+        cmb_cache_lim = _api.QComboBox()
+        _cache_presets = (
+            (0, "Авто (10 ГБ / 1 ГБ на флешке)"),
+            (512, "512 МБ"),
+            (1024, "1 ГБ"),
+            (2048, "2 ГБ"),
+            (5120, "5 ГБ"),
+            (10240, "10 ГБ"),
+            (20480, "20 ГБ"),
+        )
+        for mb_val, title_txt in _cache_presets:
+            cmb_cache_lim.addItem(title_txt, mb_val)
+        raw_lim = getattr(self, "_cache_limit_mb", 0)
+        cur_lim = raw_lim if isinstance(raw_lim, int) else 0
+        sel_idx = next((i for i, (v, _t) in enumerate(_cache_presets) if v == cur_lim), 0)
+        cmb_cache_lim.setCurrentIndex(sel_idx)
+        cmb_cache_lim.currentIndexChanged.connect(
+            lambda idx: self._apply_cache_limit_mb(
+                int(cmb_cache_lim.itemData(idx) or 0), save=True, prune=True
+            )
+        )
+        lim_row.addWidget(lim_lbl)
+        lim_row.addWidget(cmb_cache_lim, 1)
+        vsz.addLayout(lim_row)
+
+        sz_btns = _api.QHBoxLayout()
+        btn_clear_caches = _api.QPushButton("Очистить кэши")
+        btn_clear_caches.setIcon(_api.get_icon('fa5s.broom'))
+        btn_refresh_sizes = _api.QPushButton("Обновить размер")
+        btn_refresh_sizes.setIcon(_api.get_icon('fa5s.sync-alt'))
+        sz_btns.addWidget(btn_clear_caches)
+        sz_btns.addWidget(btn_refresh_sizes)
+        sz_btns.addStretch(1)
+        vsz.addLayout(sz_btns)
+        vsz.addWidget(hint(
+            "«Очистить кэши» удаляет постеры, медиа, каверы, миниатюры и превью Монтажа. "
+            "Настройки, ключи API, база Shikimori и скачанные ML-модели не затрагиваются."
+        ))
+        add_row(sec_storage, grp_size,
+                "размер кэш cache лимит очистить постеры медиа обложки диск место")
+
+        grp_legacy = _api.QGroupBox("Старые данные в системе")
+        vleg = _api.QVBoxLayout(grp_legacy)
+        lbl_legacy = _api.QLabel("")
+        lbl_legacy.setWordWrap(True)
+        lbl_legacy.setStyleSheet("color:#f9e2af; font-size:12px;")
+        btn_del_legacy = _api.QPushButton("Удалить старые данные из системы")
+        btn_del_legacy.setIcon(_api.get_icon('fa5s.trash-alt'))
+        vleg.addWidget(lbl_legacy)
+        vleg.addWidget(btn_del_legacy)
+        grp_legacy.setVisible(False)
+        add_row(sec_storage, grp_legacy,
+                "старые данные система appdata очистить удалить миграция")
+
+        legacy_state = {"roots": [], "bytes": 0}
+        size_poll = _api.QTimer(dlg)
+        size_res = {"data": None, "done": False}
+        size_lock = _api.threading.Lock()
+
+        def _start_size_scan():
+            with size_lock:
+                size_res["data"] = None
+                size_res["done"] = False
+            lbl_breakdown.setText("Подсчёт размера…")
+
+            def _worker():
+                info = _pm.measure_storage_breakdown()
+                with size_lock:
+                    size_res["data"] = info
+                    size_res["done"] = True
+
+            _api.threading.Thread(target=_worker, name="sihyx-storage-scan", daemon=True).start()
+            size_poll.start(80)
+
+        def _apply_size_scan():
+            if not dlg_alive["v"]:
+                size_poll.stop()
+                return
+            with size_lock:
+                if not size_res["done"]:
+                    return
+                info = size_res["data"]
+            size_poll.stop()
+            if not isinstance(info, dict):
+                return
+            lines = [
+                f"Настройки и проекты: <b>{_pm.format_bytes(info['config'])}</b>",
+                f"Базы данных: <b>{_pm.format_bytes(info['db'])}</b>",
+                f"Кэши (постеры, медиа, превью): <b>{_pm.format_bytes(info['caches'])}</b>",
+                f"Скачанные ML-модели: <b>{_pm.format_bytes(info['models'])}</b>",
+                f"Журналы: <b>{_pm.format_bytes(info['logs'])}</b>"
+                + (f"  ·  Временные (tmp): <b>{_pm.format_bytes(info['tmp'])}</b>" if info["portable"] else ""),
+                f"Итого: <b>{_pm.format_bytes(info['total'])}</b>  ·  "
+                f"Свободно на диске: <b>{_pm.format_bytes(info['free_disk'])}</b>",
+            ]
+            lbl_breakdown.setText("<br>".join(lines))
+            leg_b = int(info.get("legacy_bytes", 0) or 0)
+            legacy_state["bytes"] = leg_b
+            legacy_state["roots"] = list(info.get("legacy_roots") or [])
+            if info["portable"] and leg_b > 0:
+                lbl_legacy.setText(
+                    f"В системе остались старые копии данных ({_pm.format_bytes(leg_b)}) "
+                    "от прошлой версии. Убедитесь, что все настройки и база открылись, "
+                    "после чего старые файлы можно безопасно удалить."
+                )
+                grp_legacy.setVisible(True)
+            else:
+                grp_legacy.setVisible(False)
+
+        size_poll.timeout.connect(_apply_size_scan)
+        btn_refresh_sizes.clicked.connect(_start_size_scan)
+
+        def _on_clear_caches():
+            from PyQt6.QtWidgets import QMessageBox
+            from msgbox import msgbox_information, msgbox_question
+            ans = msgbox_question(
+                dlg,
+                "Очистить кэши",
+                "Удалить кэши обложек, постеров, медиа, миниатюр и превью Монтажа?\n\n"
+                "Настройки, ключи API, база Shikimori и ML-модели сохранятся.",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            removed, freed = _pm.clear_app_caches()
+            msgbox_information(
+                dlg,
+                "Кэши очищены",
+                f"Удалено файлов: {removed} (освобождено {_pm.format_bytes(freed)}).",
+            )
+            _start_size_scan()
+
+        def _on_delete_legacy():
+            from PyQt6.QtWidgets import QMessageBox
+            from msgbox import msgbox_information, msgbox_question, msgbox_warning
+            roots_preview = "\n".join(f"• {r}" for r in legacy_state["roots"][:8])
+            ans = msgbox_question(
+                dlg,
+                "Удалить старые данные из системы",
+                f"Будут удалены старые системные папки/файлы "
+                f"(~{_pm.format_bytes(legacy_state['bytes'])}):\n\n"
+                f"{roots_preview}\n\n"
+                "Текущая папка data/ внутри программы не затрагивается. Продолжить?",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            removed, freed, errs = _pm.delete_legacy_system_data()
+            if errs:
+                msgbox_warning(
+                    dlg,
+                    "Удаление завершено с предупреждениями",
+                    f"Удалено объектов: {removed} (освобождено {_pm.format_bytes(freed)}).\n"
+                    f"Ошибки: {'; '.join(errs[:3])}",
+                )
+            else:
+                msgbox_information(
+                    dlg,
+                    "Старые данные удалены",
+                    f"Удалено объектов: {removed} (освобождено {_pm.format_bytes(freed)}).",
+                )
+            _start_size_scan()
+
+        btn_clear_caches.clicked.connect(_on_clear_caches)
+        btn_del_legacy.clicked.connect(_on_delete_legacy)
+        _start_size_scan()
 
         # ══ Секция «Монтаж» ══════════════════════════════════════════════════
         sec_edit = make_section("Монтаж")
@@ -792,6 +1208,20 @@ class UnifiedWindowSettingsMixin:
 
         content_l.addStretch(1)
 
+        # Подгоняем стартовую и минимальную ширину диалога под фактическую
+        # ширину самой широкой секции, чтобы контент и кнопки целиком
+        # помещались по горизонтали без обрезки справа.
+        content.ensurePolished()
+        content_l.activate()
+        _min_content_w = content.minimumSizeHint().width()
+        _need_w = max(740, _min_content_w + nav.width() + 72)
+        _screen = dlg.screen() or _api.QApplication.primaryScreen()
+        if _screen is not None:
+            _avail_w = max(680, _screen.availableGeometry().width() - 60)
+            _need_w = min(_need_w, _avail_w)
+        dlg.setMinimumSize(_need_w, 520)
+        dlg.resize(max(_need_w, 820), 600)
+
         # ── Навигация ↔ прокрутка (взаимная синхронизация) ───────────────────
         # Клик по категории прокручивает к секции; прокрутка колесом/ползунком
         # подсвечивает категорию активной секции. Флаг гасит рекурсию сигналов.
@@ -841,6 +1271,9 @@ class UnifiedWindowSettingsMixin:
             for i, rec in enumerate(sections):
                 any_vis = False
                 for w, kw in rec['rows']:
+                    if w is grp_legacy and not (is_port and legacy_state["bytes"] > 0):
+                        w.setVisible(False)
+                        continue
                     vis = (q in kw) if q else True
                     w.setVisible(vis)
                     any_vis = any_vis or vis
@@ -859,6 +1292,7 @@ class UnifiedWindowSettingsMixin:
 
     def _collect_settings(self):
         try:
+            import app_paths as _app_paths
             tm = self.tab_media; ty = self.tab_ytdlp
             s = {
                 'media': {
@@ -881,13 +1315,14 @@ class UnifiedWindowSettingsMixin:
                         'tune': tm._video_tune_value(),
                         'crop_black': bool(tm.ck_crop_black.isChecked())
                     },
-                    'export_dir': getattr(tm, 'export_dir', '') or ''
+                    'export_dir': _app_paths.encode_portable_path(getattr(tm, 'export_dir', '') or '')
                 },
                 'ytdlp': {
-                    'outdir': ty.out.text(), 'quality': ty.c_q.currentText(), 'merge': ty.c_c.currentText(),
+                    'outdir': _app_paths.encode_portable_path(ty.out.text()), 'quality': ty.c_q.currentText(), 'merge': ty.c_c.currentText(),
                     'sub_lang': ty.c_s.currentText(), 'audio': ty.c_a.currentText(), 'force_kf': bool(ty.chk_k.isChecked()),
-                    'cookie_path': ty.cookie_edit.text().strip(),
+                    'cookie_path': _app_paths.encode_portable_path(ty.cookie_edit.text().strip()),
                     'proxy': ty.proxy_edit.text().strip(),
+                    'allow_insecure_tls': bool(getattr(self, '_ytdlp_allow_insecure_tls', False)),
                 },
                 'avif': {
                     'limit': int(tm.s_lim.value()), 'limit_on': bool(tm.ck_lim.isChecked()),
@@ -927,6 +1362,10 @@ class UnifiedWindowSettingsMixin:
                 'prompt_file': getattr(getattr(self, 'tab_prompt', None), '_prompt_path', '') or '',
                 'api_keys': {k: str(v or '') for k, v in
                              (getattr(self, '_api_keys', {}) or {}).items()},
+                'storage': {
+                    'cache_limit_mb': int(getattr(self, '_cache_limit_mb', 0) or 0),
+                    'strict_tmp': bool(getattr(self, '_strict_tmp', False)),
+                },
                 'tab_order': list(getattr(self, '_tab_order', [])),
             }
             return s

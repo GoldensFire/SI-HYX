@@ -18,12 +18,13 @@ _api = _sys.modules[__name__]
 
 import os
 
+import app_paths as _app_paths
 try:
     from config import CONFIG_DIR, APP_NAME, APP_VERSION
 except Exception:  # pragma: no cover — запуск вне приложения
-    CONFIG_DIR, APP_NAME, APP_VERSION = os.path.expanduser("~"), "SI-HYX", "0"
+    CONFIG_DIR, APP_NAME, APP_VERSION = _app_paths.config_dir(), "SI-HYX", "0"
 
-CACHE_DIR = os.path.join(CONFIG_DIR, "sub_search")
+CACHE_DIR = _app_paths.app_cache_dir("sub_search", "sub_search")
 CORPUS_FILE = os.path.join(CACHE_DIR, "corpus.sqlite")
 USER_AGENT = f"{APP_NAME}/{APP_VERSION} (anime subtitle phrase search)"
 

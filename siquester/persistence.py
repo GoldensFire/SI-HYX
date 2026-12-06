@@ -2,17 +2,14 @@
 
 from .qt import _logger, _queue, _threading, json, Path, QTimer
 
-SAVE_FILE = Path.home() / ".sigame_stats_save.json"
+import app_paths as _app_paths
 
-
-TABS_FILE = Path.home() / ".sigame_stats_tabs.json"
-
-
-SETTINGS_FILE = Path.home() / ".sigame_stats_settings.json"
+SAVE_FILE, TABS_FILE, SETTINGS_FILE = _app_paths.siquester_paths()
 
 
 def save_settings(settings: dict):
     try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(SETTINGS_FILE,"w",encoding="utf-8") as f:
             json.dump(settings, f, ensure_ascii=False)
     except Exception: pass
@@ -34,6 +31,7 @@ def _save_worker():
         if payload is None:
             break
         try:
+            SAVE_FILE.parent.mkdir(parents=True, exist_ok=True)
             with open(SAVE_FILE, "w", encoding="utf-8") as f:
                 f.write(payload)
         except Exception as e:
@@ -78,6 +76,7 @@ def load_datasets():
 
 def save_tabs(tabs):
     try:
+        TABS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(TABS_FILE,"w",encoding="utf-8") as f:
             json.dump(tabs, f, ensure_ascii=False, indent=2)
     except Exception: pass

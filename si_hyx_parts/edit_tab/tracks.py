@@ -1242,12 +1242,16 @@ class EditTabTracksMixin:
         ass_text = self._edited_ass_text(original, cues)
         suffix = "_edited" if editing else "_created"
         try:
-            _api.os.makedirs(_api.CONFIG_DIR, exist_ok=True)
+            import app_paths as _app_paths
+            subs_folder = (_app_paths.subs_dir()
+                           if _api.CONFIG_DIR == _app_paths.config_dir()
+                           else _api.CONFIG_DIR)
+            _api.os.makedirs(subs_folder, exist_ok=True)
             base = self.actual_source_file.stem if self.actual_source_file else "subs"
-            path = _api.os.path.join(_api.CONFIG_DIR, f"{base}{suffix}.ass")
+            path = _api.os.path.join(subs_folder, f"{base}{suffix}.ass")
             n = 1
             while _api.os.path.exists(path) and _api.os.path.normpath(path) not in self._sub_ext:
-                path = _api.os.path.join(_api.CONFIG_DIR, f"{base}{suffix}_{n}.ass"); n += 1
+                path = _api.os.path.join(subs_folder, f"{base}{suffix}_{n}.ass"); n += 1
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(ass_text)
         except Exception as e:

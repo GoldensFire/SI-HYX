@@ -675,6 +675,7 @@ class ShikimoriTab(ShikimoriSearchMixin, PackExclusionMixin, _api.QWidget):
         """Текущие настройки вкладки (для сохранения в settings.json)."""
         if not _api._HAS_API:
             return dict(self._initial_settings)
+        import app_paths as _app_paths
         return {
             "content_type": self._content_type(),
             "query": self.ed_query.text().strip(),
@@ -693,8 +694,8 @@ class ShikimoriTab(ShikimoriSearchMixin, PackExclusionMixin, _api.QWidget):
             "ep_min": self.sp_ep_min.value(),
             "ep_max": self.sp_ep_max.value(),
             "excluded_packs": list(self._excluded_packs),
-            "excluded_pack_files": list(self._excluded_pack_files),
-            "disabled_pack_files": list(self._disabled_pack_files),
+            "excluded_pack_files": [_app_paths.encode_portable_path(p) for p in self._excluded_pack_files],
+            "disabled_pack_files": [_app_paths.encode_portable_path(p) for p in self._disabled_pack_files],
             "collapse_franchise": bool(self._collapse_franchise),
         }
 
@@ -756,11 +757,13 @@ class ShikimoriTab(ShikimoriSearchMixin, PackExclusionMixin, _api.QWidget):
         self._update_genres_btn()
         # Выбранные паки восстанавливаем: имена — если SiQuesterHYX уже загрузил
         # их, ручные .siq-файлы — сразу с диска.
+        import app_paths as _app_paths
         names = list(s.get("excluded_packs", []) or [])
-        files = list(s.get("excluded_pack_files", []) or [])
+        files = [_app_paths.decode_portable_path(str(p or "").strip())
+                 for p in (s.get("excluded_pack_files", []) or []) if str(p or "").strip()]
         on = {str(path or "").strip() for path in files}
         self._disabled_pack_files = [
-            path for path in (str(raw or "").strip()
+            path for path in (_app_paths.decode_portable_path(str(raw or "").strip())
                               for raw in (s.get("disabled_pack_files", []) or []))
             if path and path not in on]
         if names or files:

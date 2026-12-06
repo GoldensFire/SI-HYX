@@ -126,7 +126,8 @@ def mov_text_burn_file(src, rel_idx):
     if not text:
         return None
     try:
-        folder = _api.os.path.join(_api.tempfile.gettempdir(), "si_hyx_subs")
+        import app_paths as _app_paths
+        folder = _app_paths.cache_dir("subs")
         _api.os.makedirs(folder, exist_ok=True)
         path = _api.os.path.join(folder, f"burn_{_api.uuid.uuid4().hex}.ass")
         with open(path, "w", encoding="utf-8") as f:

@@ -23,6 +23,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+import app_paths as _app_paths
+_app_paths.apply_process_env()
 from config import (
     APP_ICON, APP_NAME, APP_TITLE, APP_VERSION, CONFIG_DIR, OPEN_FILE_ICON,
     CREATE_NO_WINDOW, DISCORD_URL, FFMPEG, GITHUB_OWNER, GITHUB_REPO, GITHUB_URL,

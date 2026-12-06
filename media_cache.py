@@ -13,16 +13,22 @@ import re
 import threading
 from typing import Callable, Optional
 
-try:
-    from config import CONFIG_DIR
-except Exception:  # pragma: no cover - standalone tests/tools
-    CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".unified_media_tool")
+import app_paths as _app_paths
 
-
-MEDIA_CACHE_DIR = os.path.join(CONFIG_DIR, "animepack_media")
+CONFIG_DIR = _app_paths.config_dir()
+MEDIA_CACHE_DIR = _app_paths.app_cache_dir("media", "animepack_media")
 # Together with poster_cache's 5 GiB this keeps the user's requested media
-# budget near 10 GiB. Tiny JSON/chroma caches are outside this bulk budget.
-MEDIA_CACHE_MB = 5120
+# budget near 10 GiB (auto-reduced on removable drives in portable mode).
+# Tiny JSON/chroma caches are outside this bulk budget.
+MEDIA_CACHE_MB = _app_paths.default_bulk_cache_mb() // 2
+
+
+def set_limit_mb(limit_mb: int) -> int:
+    """Устанавливает лимит медиа-кэша (МБ); 0 — авто по типу диска."""
+    global MEDIA_CACHE_MB
+    val = int(limit_mb or 0)
+    MEDIA_CACHE_MB = max(64, val) if val > 0 else (_app_paths.default_bulk_cache_mb() // 2)
+    return MEDIA_CACHE_MB
 CACHE_VERSION = "media-1"
 
 _LOCK = threading.RLock()

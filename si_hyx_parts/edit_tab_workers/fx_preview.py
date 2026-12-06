@@ -43,7 +43,8 @@ _ENC = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-g", "12",
 
 
 def cache_dir():
-    return _api.os.path.join(_api.tempfile.gettempdir(), "si-hyx-fx-preview")
+    import app_paths as _app_paths
+    return _app_paths.cache_dir("fx_preview")
 
 
 def preview_project(project):

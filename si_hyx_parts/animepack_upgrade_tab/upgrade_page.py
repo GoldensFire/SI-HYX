@@ -995,6 +995,8 @@ class _UpgradePage(_api.QWidget):
     def _choose_out_dir(self):
         start = self._out_dir or (_api.os.path.dirname(self._siq) if self._siq
                                   else _api.os.path.expanduser("~"))
+        if start and not _api.os.path.isdir(start):
+            start = _api.os.path.expanduser("~")
         folder = _api.QFileDialog.getExistingDirectory(
             self, "Куда класть готовый пак", start)
         if folder:
@@ -1106,7 +1108,9 @@ class _UpgradePage(_api.QWidget):
         self.grp_unused.setChecked(s.drop_unused)
         self.grp_html.setChecked(s.mask_html)
         self.chk_html_lite.setChecked(s.mask_html_lite)
-        self._out_dir = s.out_dir or ""
+        import app_paths as _app_paths
+        decoded_out = _app_paths.decode_portable_path(s.out_dir or "")
+        self._out_dir = decoded_out if decoded_out and _app_paths.path_drive_exists(decoded_out) else ""
         siq = str(data.get("siq") or "")
         # Пропавший файл не подставляем: подпись врала бы про выбранный пак.
         self._siq = siq if siq and _api.os.path.isfile(siq) else ""

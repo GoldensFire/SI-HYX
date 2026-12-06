@@ -65,8 +65,8 @@ mcp = MCPServer("si-hyx-montage", instructions=INSTRUCTIONS, version="1")
 
 
 def _out_dir():
-    root = os.environ.get("SI_HYX_MONTAGE_CACHE") or os.path.join(
-        os.path.expanduser("~"), ".cache", "si-hyx-montage")
+    import app_paths as _app_paths
+    root = os.environ.get("SI_HYX_MONTAGE_CACHE") or str(_app_paths.montage_cache_dir())
     path = os.path.join(root, "mcp")
     os.makedirs(path, exist_ok=True)
     return path
@@ -211,12 +211,24 @@ Seconds = Annotated[float, Field(description="секунды")]
 
 # ---------- справка и проект ----------
 
+def _read_guide() -> str:
+    try:
+        with open(GUIDE, "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError as e:
+        raise ToolError(
+            "Памятка docs/montage-agent-amv.md отсутствует в этой копии репозитория "
+            "(она не отслеживается в git). Формат проекта смотрите через montage_schema."
+        ) from e
+    except OSError as e:
+        raise ToolError(f"Памятка не прочитана ({GUIDE}): {e}") from e
+
+
 @mcp.tool(annotations=READ, structured_output=False)
 async def montage_guide() -> str:
     """Памятка агента: рецепт AMV, операции edit, эффекты, plan.json, признаки хорошего AMV.
     Прочитайте один раз перед работой."""
-    with open(GUIDE, "r", encoding="utf-8") as f:
-        return f.read()
+    return _read_guide()
 
 
 @mcp.tool(annotations=READ, structured_output=False)
@@ -527,8 +539,16 @@ async def montage_cli(ctx: Context, args: Annotated[list[str], Field(description
 @mcp.resource("montage://guide", name="guide", mime_type="text/markdown",
               description="Памятка агента по монтажу AMV")
 def guide_resource() -> str:
-    with open(GUIDE, "r", encoding="utf-8") as f:
-        return f.read()
+    try:
+        with open(GUIDE, "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return (
+            "Памятка `docs/montage-agent-amv.md` отсутствует в этой копии репозитория "
+            "(она не отслеживается в git). Формат проекта и команд доступен через `montage_schema`."
+        )
+    except OSError as e:
+        return f"Не удалось прочитать памятку `{GUIDE}`: {e}"
 
 
 def _find_python(given):

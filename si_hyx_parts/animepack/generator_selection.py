@@ -1371,7 +1371,10 @@ class GeneratorSelectionMixin:
         if out_path:
             target = Path(out_path)
         else:
-            out_dir = self.s.out_dir.strip()
+            import app_paths as _app_paths
+            out_dir = _app_paths.decode_portable_path(self.s.out_dir.strip())
+            if out_dir and not _app_paths.path_drive_exists(out_dir):
+                out_dir = ""
             if not out_dir:
                 try:
                     from utils import default_download_dir

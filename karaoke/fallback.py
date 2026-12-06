@@ -92,7 +92,8 @@ def align(source, sheet, settings, *, stopped, log, cache=None, timed=None,
     digest.update(b"lyric-align-0.4.1-medium-multilingual-kim-v6-windows")
     if excerpt_duration:
         digest.update(f"confirmed-excerpt-v1:{excerpt_duration}".encode())
-    directory = Path(cache or Path.home() / ".cache/si-hyx-karaoke/alignment")
+    import app_paths as _app_paths
+    directory = Path(cache or _app_paths.karaoke_cache_dir("alignment"))
     target = directory / (digest.hexdigest() + ".ttml")
     if target.is_file():
         _cached_details(target, details)

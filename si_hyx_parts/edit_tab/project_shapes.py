@@ -26,32 +26,22 @@ _SHAPE_PX = 64
 
 def _shape_png(color):
     """Путь к PNG-плашке цвета color (#rrggbb) в CONFIG_DIR/shapes/."""
+    import app_paths as _app_paths
     col = str(color or "#ffffff").strip().lower()
     if not _COLOR_RX.fullmatch(col):
         col = "#ffffff"
     folder = _api.os.path.join(_api.CONFIG_DIR, "shapes")
-    _api.os.makedirs(folder, exist_ok=True)
-    path = _api.os.path.join(folder, f"shape_{col[1:]}.png")
-    if _api.os.path.isfile(path):
-        return path
-    img = _api.QImage(_SHAPE_PX, _SHAPE_PX, _api.QImage.Format.Format_RGB32)
-    img.fill(_api.QColor(col))
-    tmp = f"{path}.{_api.os.getpid()}.tmp.png"
-    img.save(tmp, "PNG")
-    try:
-        _api.os.replace(tmp, path)
-    except OSError:
-        try:
-            _api.os.remove(tmp)
-        except OSError:
-            pass
-    return path
+    return _app_paths.ensure_shape_png(col, folder=folder)
 
 
 def _is_shape_png(path):
-    """Файл — одноцветная PNG-плашка из CONFIG_DIR/shapes/."""
+    """Файл — одноцветная PNG-плашка из CONFIG_DIR/shapes/ (включая
+    перенесённые с другого диска/из прежнего CONFIG_DIR)."""
     if not path:
         return False
+    import app_paths as _app_paths
+    if _app_paths.extract_shape_color(path) is not None:
+        return True
     try:
         folder = _api.os.path.normcase(_api.os.path.abspath(
             _api.os.path.join(_api.CONFIG_DIR, "shapes")))

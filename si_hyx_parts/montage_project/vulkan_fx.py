@@ -50,8 +50,8 @@ VULKAN_DEVICE_ARGS = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
 
 def cache_root():
     """Кэш montage_tool (как montage_tool.cache_dir, без создания папки)."""
-    return os.environ.get(CACHE_ENV) or os.path.join(os.path.expanduser("~"), ".cache",
-                                                     "si-hyx-montage")
+    import app_paths as _app_paths
+    return os.environ.get(CACHE_ENV) or str(_app_paths.montage_cache_dir())
 
 
 # ── Anime4K ──────────────────────────────────────────────────────────────────

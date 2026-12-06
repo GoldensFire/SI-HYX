@@ -32,7 +32,7 @@ from config import (
     QHeaderView, QIcon, QKeySequence, QLabel, QLineEdit, QMenu, QPixmap,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QShortcut,
     QSize, QSlider, QSpinBox, QThreadPool, QTimer, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget, Qt, cpu_thread_count, get_icon,
+    QTreeWidgetItem, QVBoxLayout, QWidget, Qt, QtGuiImage as QImage, cpu_thread_count, get_icon,
     icon_html, pyqtSignal, status_html, strip_default_tag
 )
 from utils import (

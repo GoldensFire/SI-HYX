@@ -29,12 +29,12 @@ from config import (
     QPoint, QPointF, QPushButton, QRect, QRectF, QRunnable, QScrollArea,
     QSize, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QThread,
     QThreadPool, QTimer, QToolButton, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget, Qt, RIBBON_IMG, TEMP_DIR, USER_AGENT, get_icon,
+    QVBoxLayout, QWidget, Qt, QtGuiImage as QImage, RIBBON_IMG, TEMP_DIR, USER_AGENT, get_icon,
     get_icon_pixmap, http_get, icon_html, pyqtSignal
 )
 from utils import (
     csv_first, default_download_dir, human_size, load_pixmap_any, load_settings,
-    move_to_trash, pil_to_qicon, rasterize_svg, save_settings
+    move_to_trash, pil_to_qicon, pil_to_qimage, rasterize_svg, save_settings
 )
 from msgbox import msgbox_warning
 from PyQt6.QtWidgets import (QAbstractScrollArea, QSizePolicy, QAbstractButton,
@@ -86,7 +86,8 @@ from si_hyx_parts.widgets.thumbnail_runnables import (
 # пересчитывается, устаревшую картинку показать невозможно. Одна запись — один
 # файл: первая строка «длительность\n», дальше байты картинки. Любая ошибка
 # кэша означает лишь «считаем как раньше», поэтому здесь всё под try/except.
-_THUMB_CACHE_DIR = os.path.join(CONFIG_DIR, "thumb_cache")
+import app_paths as _app_paths
+_THUMB_CACHE_DIR = _app_paths.app_cache_dir("thumb_cache", "thumb_cache")
 _THUMB_CACHE_LIMIT = 600       # записей; лишние (самые старые) удаляются
 _thumb_cache_trimmed = False   # уборку делаем один раз за запуск
 

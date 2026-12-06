@@ -956,11 +956,18 @@ class PackSettings:
     # ── сохранение в settings.json ───────────────────────────────────────
 
     def to_dict(self) -> dict:
+        import app_paths as _app_paths
         d = {k: v for k, v in self.__dict__.items()
              if k not in ("users", "saved_users")}
         d["users"] = [u.to_dict() for u in self.users]
         d["saved_users"] = [u.to_dict() for u in self.saved_users]
         d["manga_kinds"] = {k: bool(self.manga_kinds.get(k)) for k in _api.MANGA_KINDS}
+        for key in ("out_dir", "frame_dvd_folder", "chiptune_python", "karaoke_python"):
+            if d.get(key):
+                d[key] = _app_paths.encode_portable_path(str(d[key]))
+        for key in ("exclude_siq", "exclude_exact_siq"):
+            if d.get(key):
+                d[key] = [_app_paths.encode_portable_path(str(p)) for p in d[key] if p]
         return d
 
     # Как старые галочки состава превращаются в проценты ползунка. Ключи —
@@ -1138,6 +1145,16 @@ class PackSettings:
             s.karaoke_ai_timeout = cls().karaoke_ai_timeout
         if s.karaoke_separator not in ("auto", "kim", "htdemucs"):
             s.karaoke_separator = "auto"
+        import app_paths as _app_paths
+        for key in ("out_dir", "frame_dvd_folder", "chiptune_python", "karaoke_python"):
+            val = getattr(s, key, "")
+            if val:
+                decoded = _app_paths.decode_portable_path(str(val))
+                setattr(s, key, decoded if _app_paths.path_drive_exists(decoded) else "")
+        for key in ("exclude_siq", "exclude_exact_siq"):
+            items = getattr(s, key, None)
+            if items:
+                setattr(s, key, [_app_paths.decode_portable_path(str(p)) for p in items if p])
         return s
 
 

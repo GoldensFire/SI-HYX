@@ -124,4 +124,4 @@ ML-окружение остаётся внешним: исключения torc
 python tools/chiptune_anime_probe.py --output media/chiptune-examples
 ```
 
-Результаты текущего прогона и сравнение моделей: [chiptune-validation.md](chiptune-validation.md).
+

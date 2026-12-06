@@ -26,8 +26,9 @@ _kodik_decode.__module__ = _api.__name__
 _api._kodik_decode = _kodik_decode
 
 def is_embed_candidate(url: str) -> bool:
-    """True, если для URL имеет смысл пробовать Kodik-резолвер
-    (это http(s)-страница не из списка напрямую поддерживаемых сайтов)."""
+    """True, если URL относится к известным сайтам со встроенными плеерами
+    Kodik/Dream Cast (animego, dreamerscast, домены Kodik или аниме-порталы
+    вне списка напрямую поддерживаемых yt-dlp сайтов)."""
     from urllib.parse import urlsplit
     raw = (url or "").strip()
     if not raw:
@@ -47,18 +48,29 @@ def is_embed_candidate(url: str) -> bool:
     for prefix in _api.KNOWN_DIRECT_SITES:
         if prefix.endswith(".") and (host.startswith(prefix) or ("." + prefix) in host):
             return False
-    return True
+    if _api.is_animego_site(raw) or _api.is_dreamerscast_site(raw):
+        return True
+    if _api._KODIK_HOST_RE.search(raw):
+        return True
+    embed_markers = (
+        "kodik", "aniqit", "anivod", "anime", "anilib", "jut.su",
+        "yummy", "sovetromantica", "dorama", "amedia",
+    )
+    path_low = (pu.path or "").lower()
+    return any(m in host for m in embed_markers) or "/anime/" in path_low
 
 is_embed_candidate.__module__ = _api.__name__
 _api.is_embed_candidate = is_embed_candidate
 
-def _find_kodik_iframe(page_url: str, session) -> str:
+def _find_kodik_iframe(page_url: str, session, raise_on_network: bool = False) -> str:
     """Ищет URL Kodik-iframe на странице: прямой iframe/ссылка либо через
     DLE-контроллер (data-params=mod=kodik-player...). Возвращает URL или ''."""
     from urllib.parse import urlparse
     try:
         html = session.get(page_url, timeout=30).text
     except Exception:
+        if raise_on_network:
+            raise
         return ""
 
     # 1) Прямая ссылка/iframe на kodik
@@ -81,7 +93,8 @@ def _find_kodik_iframe(page_url: str, session) -> str:
             if data:
                 return ("https:" + data) if data.startswith("//") else data
         except Exception:
-            pass
+            if raise_on_network:
+                raise
     return ""
 
 _find_kodik_iframe.__module__ = _api.__name__
@@ -331,7 +344,8 @@ _api.kodik_get_info = kodik_get_info
 
 
 def resolve_kodik(page_url: str, want_height: int = 720, proxy: str = "",
-                  episode=None, translation: str = "", log_fn=None) -> dict:
+                  episode=None, translation: str = "", log_fn=None,
+                  raise_on_network: bool = False) -> dict:
     """Полный резолв встроенного плеера страницы в прямой HLS/m3u8.
     episode — номер серии (int) или None = серия по умолчанию.
     translation — подстрока названия озвучки или '' = озвучка по умолчанию.
@@ -356,7 +370,7 @@ def resolve_kodik(page_url: str, want_height: int = 720, proxy: str = "",
     if proxy:
         s.proxies = {"http": proxy, "https": proxy}
 
-    iframe = _api._find_kodik_iframe(page_url, s)
+    iframe = _api._find_kodik_iframe(page_url, s, raise_on_network=raise_on_network)
     if not iframe:
         return {}
     if log_fn: log_fn(f"Kodik iframe: {iframe[:80]}")
@@ -367,6 +381,8 @@ def resolve_kodik(page_url: str, want_height: int = 720, proxy: str = "",
         h = s.get(iframe, headers={"Referer": page_url}, timeout=30).text
     except Exception as e:
         if log_fn: log_fn(f"Kodik: не удалось открыть iframe ({e})")
+        if raise_on_network:
+            raise
         return {}
 
     translations, episodes = _api._parse_kodik_selects(h)
@@ -451,6 +467,8 @@ def resolve_kodik(page_url: str, want_height: int = 720, proxy: str = "",
                    timeout=30).json()
     except Exception as e:
         if log_fn: log_fn(f"Kodik: запрос ссылок не удался ({e})")
+        if raise_on_network:
+            raise
         return {}
 
     qmap = {}

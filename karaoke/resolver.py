@@ -39,7 +39,8 @@ class Resolver:
         self.audit = SourceAudit()
         self.lyrics = LyricSites(self.http, log, audit=self.audit)
         self.paired = PairedLyrics(self.http, self.audit, log)
-        self.cache = Path(cache or Path.home() / ".cache/si-hyx-karaoke") / "verified"
+        import app_paths as _app_paths
+        self.cache = Path(cache or _app_paths.karaoke_cache_dir()) / "verified"
         self.rejections = Rejections(self.cache.parent)
         self._bad_references = {}
         self._devices = {}  # ML devices are probed once per run.

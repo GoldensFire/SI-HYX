@@ -974,6 +974,16 @@ class Project:
             except (TypeError, ValueError) as e:
                 p.dropped_clips.append(f"клип #{idx}: {e}")
                 continue                 # нет обязательных полей или они не числа
+            # Переносимость внутренних путей (фигуры shapes/shape_<hex>.png и
+            # файлы внутри CONFIG_DIR/DATA_DIR/APP_DIR).
+            import app_paths as _app_paths
+            if c.src:
+                if _app_paths.extract_shape_color(c.src) is not None:
+                    c.src = _app_paths.rebind_shape_path(c.src)
+                elif c.src.startswith(("@config/", "@data/", "@app/")):
+                    c.src = _app_paths.rebind_config_file(c.src)
+            if c.audio_path and c.audio_path.startswith(("@config/", "@data/", "@app/")):
+                c.audio_path = _app_paths.rebind_config_file(c.audio_path)
             if not (0 <= c.track < len(p.tracks)):
                 p.dropped_clips.append(f"клип #{idx}: нет дорожки {c.track}")
                 continue

@@ -57,3 +57,22 @@ def remove_temp_cookie(path: str, is_temp: bool) -> None:
                 _api.os.remove(path)
         except OSError:
             pass
+
+
+def strip_cookies_arg(cmd: list) -> list:
+    """Возвращает копию команды yt-dlp без пары ['--cookies', <path>] (и '--cookies=...').
+    Используется при повторе с --no-check-certificate, чтобы не отправлять
+    сессионные cookies по непроверенному TLS-соединению."""
+    out = []
+    skip_next = False
+    for arg in cmd:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--cookies":
+            skip_next = True
+            continue
+        if isinstance(arg, str) and arg.startswith("--cookies="):
+            continue
+        out.append(arg)
+    return out

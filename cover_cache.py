@@ -44,13 +44,12 @@ import time
 import cover_match as match
 from cover_meta import WEAK_LIMIT, screen
 
-try:
-    from config import CONFIG_DIR
-except Exception:  # pragma: no cover — модуль должен жить и без приложения
-    CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".si-hyx")
+import app_paths as _app_paths
+
+CONFIG_DIR = _app_paths.config_dir()
 
 # Папка рядом с настройками — там же, где кладовая обложек и память о кадрах.
-CACHE_DIR = os.path.join(CONFIG_DIR, "animepack_covers")
+CACHE_DIR = _app_paths.app_cache_dir("covers", "animepack_covers")
 
 DAY = 86400.0
 # Через сколько дней ищем заново. На YouTube каверы появляются, а не исчезают:

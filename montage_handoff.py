@@ -21,12 +21,10 @@ import sys
 import time
 from pathlib import Path
 
+import app_paths as _app_paths
 import montage_project
 
-if sys.platform.startswith("win"):
-    _CONFIG_DIR = os.path.join(os.getenv('APPDATA') or str(Path.home()), "unified_media_tool")
-else:
-    _CONFIG_DIR = os.path.join(str(Path.home()), ".unified_media_tool")
+_CONFIG_DIR = _app_paths.config_dir()
 
 # Та же папка, что config.CONFIG_DIR (config не импортируется: он тянет PyQt6).
 JOURNAL_PATH = os.path.join(_CONFIG_DIR, "montage_ai_projects.json")

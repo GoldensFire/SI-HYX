@@ -70,8 +70,6 @@ python -m pytest
 python tools/check_hygiene.py
 ```
 
-Карта модулей — в [CODE_MAP.md](CODE_MAP.md).
-
 ## Лицензия
 
 GNU GPL v3 или новее — см. [LICENSE](LICENSE).

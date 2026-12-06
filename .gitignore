@@ -23,6 +23,10 @@ htmlcov/
 bin/
 # Модель LaMa (~200 МБ) — тоже в релиз-архив, а не в git
 models/
+# Портативные пользовательские данные и маркеры режима
+/data/
+/.use_system_data
+/.strict_tmp
 
 # Локальные/служебные файлы
 settings.json
@@ -41,6 +45,31 @@ YouTubecookies.txt
 /tools/karaoke_balanced_pack.py
 # Датированные заметки сессий (аудиты, замеры, анализы) — локальные отчёты.
 /docs/*-20??-??-??.md
+/docs/generation-window-freeze.md
+/docs/db-refresh-requests.md
+/docs/chiptune-validation.md
+/docs/animethemes-downloads.md
+# Одноразовые скрипты аудита/прогонов в tools/ (требуют локальные папки прошлых прогонов).
+/tools/episode_cold_generate.py
+/tools/episode_pack_complete.py
+/tools/episode_semantic_audit.py
+/tools/episode_source_audit.py
+/tools/episode_source_repair.py
+/tools/episode_validate_complete.py
+/tools/episode_validate_components.py
+/tools/karaoke_contact_sheet.py
+/tools/karaoke_cpu_benchmark.py
+/tools/karaoke_fallback_probe.py
+/tools/karaoke_plain_sources.py
+/tools/karaoke_rebuild.py
+/tools/manga_pack_assemble.py
+/tools/manga_pack_complete.py
+/tools/manga_pack_resume.py
+/tools/manga_pack_review.py
+/tools/manga_pack_verify.py
+/tools/manga_source_benchmark.py
+/tools/chiptune_game_probe.py
+/tools/chiptune_vocal_probe.py
 # Рабочие папки прогонов и проверок (видео, кадры, json ответов API).
 /tmp/
 # Ключи, личные данные и локальные хранилища восстановления.
@@ -97,6 +126,14 @@ repomix-*.xml
 /docs/amv-playbook.md
 # Стили AMV (разборы эталонных клипов) — личные заготовки, не в репозиторий.
 /docs/amv-styles/
+# Дополнительные шрифты для локальных стилей AMV: в репозиторий и сборку
+# входят только Nunito Black (караоке/листы) и Space Mono Bold (эффекты).
+/karaoke/fonts/*
+!/karaoke/fonts/README.md
+!/karaoke/fonts/Nunito-Black.ttf
+!/karaoke/fonts/OFL.txt
+!/karaoke/fonts/SpaceMono-Bold.ttf
+!/karaoke/fonts/OFL-SpaceMono.txt
 
 # Отдельные локальные страницы, не входящие в приложение.
 /anime_genre_game.html
@@ -107,6 +144,9 @@ repomix-*.xml
 /find_anime_matches.py
 
 # Разовая сверка Letterboxd/Shikimori: скрипты поиска и их выгрузки.
+/anime_list.json
+/extract_anime.py
+/first_card.json
 /check_lb_cache.py
 /find_specific_anime.py
 /parse_csv.py

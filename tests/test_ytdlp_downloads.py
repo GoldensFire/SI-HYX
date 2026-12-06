@@ -87,7 +87,7 @@ def test_webm_tags_and_rational_duration():
     assert expected_duration(195, 30, None) == 165
 
 
-def test_false_success_after_demux_error_retries_and_preserves_data(download):
+def test_false_success_after_demux_error_retries_and_cleans_incomplete(download):
     attempts(download, iter([
         (0, ["[in#1/matroska,webm] Error during demuxing: Error number -10054 occurred"]),
         (0, []),
@@ -96,7 +96,7 @@ def test_false_success_after_demux_error_retries_and_preserves_data(download):
     assert len(download.completed) == 1
     assert not download.errors
     assert download._exec_ytdlp.call_count == 2
-    assert download.path.with_name("video.mp4.incomplete").read_bytes() == b"downloaded media"
+    assert not download.path.with_name("video.mp4.incomplete").exists()
 
 
 def test_short_audio_retries_without_trusting_overall_duration(download):
@@ -117,7 +117,7 @@ def test_repeated_truncation_is_an_error_not_done(download):
     assert "Звук скачан не полностью" in download.errors[0][1]
     assert download._exec_ytdlp.call_count == 3
     assert not download.path.exists()
-    assert len(list(download.path.parent.glob("*.incomplete*"))) == 3
+    assert len(list(download.path.parent.glob("*.incomplete*"))) == 1
 
 
 def test_nonzero_exit_cannot_be_hidden_by_an_existing_file(download):

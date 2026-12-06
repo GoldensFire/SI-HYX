@@ -450,6 +450,13 @@ class UnifiedWindowUpdatesMixin:
                  g.y() + (g.height() - dlg.height()) // 2)
         dlg.exec()
 
+    @staticmethod
+    def _update_staging_dir() -> str:
+        """Рабочая папка обновления: ``data/tmp/update`` в портативном режиме,
+        иначе ``%TEMP%/sihyx_update``."""
+        import app_paths as _app_paths
+        return _app_paths.update_staging_dir()
+
     def _start_update_download(self, url: str):
         if getattr(self, "_updating", False):
             return
@@ -464,7 +471,7 @@ class UnifiedWindowUpdatesMixin:
 
         def _run():
             try:
-                tmp = _api.os.path.join(_api.tempfile.gettempdir(), "sihyx_update")
+                tmp = self._update_staging_dir()
                 _api.shutil.rmtree(tmp, ignore_errors=True)
                 _api.os.makedirs(tmp, exist_ok=True)
                 zip_path = _api.os.path.join(tmp, "update.zip")
@@ -581,12 +588,24 @@ class UnifiedWindowUpdatesMixin:
     def _check_previous_update_failure(self):
         """Проверяет маркер провала прошлого обновления. При успешном старте
         новой версии (маркера нет) в фоне удаляет .sihyx_update_backup и
-        временные файлы %TEMP%\\sihyx_update (update.zip, extracted и др.),
-        а также старую задачу SIHYX_SelfUpdate_Launch."""
-        upd_dir = _api.os.path.join(_api.tempfile.gettempdir(), "sihyx_update")
-        fail_marker = _api.os.path.join(upd_dir, "update_failed.txt")
+        временные файлы обновлений (как в data/tmp/update, так и в прежнем
+        %TEMP%\\sihyx_update), а также старые задачи SIHYX_SelfUpdate*."""
+        import app_paths as _app_paths
+        staging_dirs = []
+        seen_norm = set()
+        for cand in (self._update_staging_dir(), _app_paths.legacy_update_staging_dir()):
+            if not cand:
+                continue
+            norm = _api.os.path.normcase(_api.os.path.abspath(cand))
+            if norm not in seen_norm:
+                seen_norm.add(norm)
+                staging_dirs.append(cand)
+
         had_failure = False
-        if _api.os.path.isfile(fail_marker):
+        for upd_dir in staging_dirs:
+            fail_marker = _api.os.path.join(upd_dir, "update_failed.txt")
+            if not _api.os.path.isfile(fail_marker):
+                continue
             had_failure = True
             try:
                 with open(fail_marker, "r", encoding="utf-8", errors="replace") as f:
@@ -618,9 +637,11 @@ class UnifiedWindowUpdatesMixin:
                     backup_dir = _api.os.path.join(app_dir, ".sihyx_update_backup")
                     if _api.os.path.isdir(backup_dir):
                         _api.shutil.rmtree(backup_dir, ignore_errors=True)
-                # Удаляем тяжёлый мусор обновления из %TEMP%\sihyx_update (update.zip,
-                # extracted\ и служебные файлы), чтобы не держать неподписанные копии exe/DLL.
-                if _api.os.path.isdir(upd_dir):
+                # Удаляем тяжёлый мусор обновления из staging-папок (data/tmp/update
+                # и прежнего %TEMP%\sihyx_update), чтобы не держать неподписанные копии exe/DLL.
+                for upd_dir in staging_dirs:
+                    if not _api.os.path.isdir(upd_dir):
+                        continue
                     for name in (
                         "update.zip", "extracted", "update_job.json",
                         "updater.xml", "relaunch.xml", "updater.lock",
@@ -635,6 +656,14 @@ class UnifiedWindowUpdatesMixin:
                                 _api.os.remove(p)
                         except Exception:
                             pass
+                    # Если это старый %TEMP%\sihyx_update и он опустел — убираем саму папку.
+                    try:
+                        if (upd_dir == _app_paths.legacy_update_staging_dir()
+                                and upd_dir != self._update_staging_dir()
+                                and not _api.os.listdir(upd_dir)):
+                            _api.os.rmdir(upd_dir)
+                    except OSError:
+                        pass
             if _api.IS_WIN:
                 try:
                     flags = getattr(_api.subprocess, "CREATE_NO_WINDOW", 0)
@@ -685,9 +714,10 @@ class UnifiedWindowUpdatesMixin:
                         pass
                     return
 
+            import app_paths as _app_paths
             app_dir = _api.os.path.dirname(_api.os.path.abspath(_api.sys.executable))
             exe_path = _api.os.path.abspath(_api.sys.executable)
-            upd_dir = _api.os.path.join(_api.tempfile.gettempdir(), "sihyx_update")
+            upd_dir = self._update_staging_dir()
             _api.os.makedirs(upd_dir, exist_ok=True)
             log_path = _api.os.path.join(upd_dir, "update_log.txt")
             lock_path = _api.os.path.join(upd_dir, "updater.lock")
@@ -707,6 +737,7 @@ class UnifiedWindowUpdatesMixin:
             launch_task = task_name + "_Launch"
             leaf = _api.os.path.basename(exe_path)
             mode = getattr(self, "_pending_update_mode", "full") or "full"
+            skip_schtasks = bool(_app_paths.is_strict_tmp())
             runner_exe = exe_path if mode == "bin_only" else _api.os.path.join(src_root, leaf)
             if not _api.os.path.isfile(runner_exe):
                 self._updating = False
@@ -729,6 +760,7 @@ class UnifiedWindowUpdatesMixin:
                 "launch_task": launch_task,
                 "launch_xml": launch_xml,
                 "mode": mode,
+                "skip_schtasks": skip_schtasks,
             }
             with open(job_path, "w", encoding="utf-8") as f:
                 _api.json.dump(job, f, ensure_ascii=False, indent=2)
@@ -737,7 +769,8 @@ class UnifiedWindowUpdatesMixin:
 
             def _spawn_thread():
                 ok = self._spawn_updater(
-                    task_name, updater_xml, runner_exe, job_path, log_path
+                    task_name, updater_xml, runner_exe, job_path, log_path,
+                    skip_schtasks=skip_schtasks,
                 )
                 try:
                     self.update_spawn_done_sig.emit(bool(ok), log_path, src_root)
@@ -758,7 +791,7 @@ class UnifiedWindowUpdatesMixin:
             msg = (
                 "Не удалось подтвердить запуск апдейтера — программа НЕ закрыта.\n\n"
                 f"Вы можете скопировать файлы обновления вручную из папки:\n{src_root}\n\n"
-                "Если проблема повторяется, добавьте папку программы и %TEMP%\\sihyx_update "
+                f"Если проблема повторяется, добавьте папку программы и {self._update_staging_dir()} "
                 "в исключения антивируса."
             )
             self.log(msg.replace("\n\n", " ").replace("\n", " "))
@@ -776,13 +809,14 @@ class UnifiedWindowUpdatesMixin:
             pass
         _api.QTimer.singleShot(500, lambda: _api.os._exit(0))
 
-    def _spawn_updater(self, task_name, updater_xml, runner_exe, job_path, log_path):
+    def _spawn_updater(self, task_name, updater_xml, runner_exe, job_path, log_path,
+                       skip_schtasks: bool = False):
         """Запускает оконный нативный апдейтер (`runner_exe --apply-update job_path`)
         ВНЕ job-объекта программы (вызывается из фонового потока).
-        1) Планировщик задач по UTF-16 XML (без wscript/powershell/.cmd/.ps1) + ожидание лога 6 с.
-        2) При неудаче регистрации ИЛИ отсутствии лога — прямой detached Popen (+breakaway)
-           + повторное ожидание лога 6 с.
-        3) Возвращает True ТОЛЬКО если апдейтер реально создал log_path."""
+        В обычном режиме: сначала Планировщик задач (UTF-16 XML), при неудаче — detached Popen.
+        В строгом режиме (``skip_schtasks=True``): сначала прямой detached Popen (без следа
+        в Планировщике), и только при неудаче — резервный Планировщик задач.
+        Возвращает True ТОЛЬКО если апдейтер реально создал log_path."""
         from si_hyx_parts.main.self_updater import register_and_run_task
 
         def updater_started(wait_s: float) -> bool:
@@ -793,8 +827,9 @@ class UnifiedWindowUpdatesMixin:
                 _api.time.sleep(0.15)
             return _api.os.path.exists(log_path)
 
-        # 1) Планировщик задач через UTF-16 XML
-        if _api.IS_WIN:
+        def _try_schtasks() -> bool:
+            if not _api.IS_WIN:
+                return False
             try:
                 args_str = f'--apply-update "{job_path}"'
                 work_dir = _api.os.path.dirname(runner_exe)
@@ -808,41 +843,50 @@ class UnifiedWindowUpdatesMixin:
                         )
                         return True
                     self.log_signal.emit(
-                        "Апдейтер через Планировщик не создал лог за 6 с — пробую прямой запуск."
+                        "Апдейтер через Планировщик не создал лог за 6 с."
                     )
                 else:
                     self.log_signal.emit(
-                        "Планировщик: задача не зарегистрирована — пробую прямой запуск."
+                        "Планировщик: задача не зарегистрирована."
                     )
             except Exception as e:
-                self.log_signal.emit(
-                    f"Планировщик задач недоступен ({e}); пробую прямой запуск."
-                )
+                self.log_signal.emit(f"Планировщик задач недоступен ({e}).")
+            return False
 
-        # 2) Фолбэк: прямой detached Popen (+breakaway) + обязательная проверка лога
-        try:
-            DETACHED = getattr(_api.subprocess, "DETACHED_PROCESS", 0)
-            NEWGRP = getattr(_api.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            BREAKAWAY = getattr(_api.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
-            args = [runner_exe, "--apply-update", job_path]
-            work_dir = _api.os.path.dirname(runner_exe)
+        def _try_popen() -> bool:
             try:
-                _api.subprocess.Popen(
-                    args, cwd=work_dir,
-                    creationflags=DETACHED | NEWGRP | BREAKAWAY, close_fds=True,
+                DETACHED = getattr(_api.subprocess, "DETACHED_PROCESS", 0)
+                NEWGRP = getattr(_api.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                BREAKAWAY = getattr(_api.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+                args = [runner_exe, "--apply-update", job_path]
+                work_dir = _api.os.path.dirname(runner_exe)
+                try:
+                    _api.subprocess.Popen(
+                        args, cwd=work_dir,
+                        creationflags=DETACHED | NEWGRP | BREAKAWAY, close_fds=True,
+                    )
+                except OSError:
+                    _api.subprocess.Popen(
+                        args, cwd=work_dir,
+                        creationflags=DETACHED | NEWGRP, close_fds=True,
+                    )
+                if updater_started(6.0):
+                    self.log_signal.emit("Апдейтер запущен напрямую (detached).")
+                    return True
+                self.log_signal.emit(
+                    "Прямой запуск апдейтера не подтвердился (лог не появился за 6 с)."
                 )
-            except OSError:
-                _api.subprocess.Popen(
-                    args, cwd=work_dir,
-                    creationflags=DETACHED | NEWGRP, close_fds=True,
-                )
-            if updater_started(6.0):
-                self.log_signal.emit("Апдейтер запущен напрямую (detached).")
+            except Exception as e:
+                self.log_signal.emit(f"Не удалось запустить апдейтер напрямую: {e}")
+            return False
+
+        if skip_schtasks:
+            if _try_popen():
                 return True
-            self.log_signal.emit(
-                "Прямой запуск апдейтера не подтвердился (лог не появился за 6 с)."
-            )
-            return False
-        except Exception as e:
-            self.log_signal.emit(f"Не удалось запустить апдейтер напрямую: {e}")
-            return False
+            self.log_signal.emit("Прямой запуск не сработал — пробую резервный Планировщик задач.")
+            return _try_schtasks()
+
+        if _try_schtasks():
+            return True
+        self.log_signal.emit("Пробую прямой запуск апдейтера.")
+        return _try_popen()

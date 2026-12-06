@@ -56,7 +56,8 @@ mcp = MCPServer("si-hyx-photo", instructions=INSTRUCTIONS, version="1")
 
 
 def _out_dir():
-    path = os.path.join(os.path.expanduser("~"), ".cache", "si-hyx-photo", "mcp")
+    import app_paths as _app_paths
+    path = str(_app_paths.photo_mcp_cache_dir("mcp"))
     os.makedirs(path, exist_ok=True)
     return path
 

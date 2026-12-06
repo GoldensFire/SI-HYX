@@ -17,7 +17,15 @@ RMVPE_URL = ("https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/"
 
 
 def model_path():
-    return Path.home() / ".cache/si-hyx-chiptune/models/rmvpe.onnx"
+    import os
+    env_dir = os.environ.get("SI_HYX_CHIPTUNE_MODELS", "").strip()
+    if env_dir:
+        return Path(env_dir) / "rmvpe.onnx"
+    try:
+        import app_paths as _app_paths
+        return _app_paths.chiptune_cache_dir("models", "rmvpe.onnx")
+    except Exception:
+        return Path.home() / ".cache/si-hyx-chiptune/models/rmvpe.onnx"
 
 
 def install_model(workdir=None):

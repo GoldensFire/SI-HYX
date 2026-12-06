@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 import time
 
-from config import CONFIG_DIR
+import app_paths as _app_paths
 
 IMPORTANT = ('Отобрано вопросов:', 'Средняя сложность', 'Собираю пакет',
              'Вес пака:', 'Готовые вопросы', 'Остановлено:', 'Внимание:',
@@ -22,7 +22,7 @@ class RunLog:
     def __init__(self, callback, directory=None):
         self.callback = callback
         self.lock = threading.RLock()
-        directory = Path(directory) if directory else Path(CONFIG_DIR) / 'generation_logs'
+        directory = Path(directory) if directory else Path(_app_paths.log_dir()) / 'generation_logs'
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / (datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.log')
         self.stream = self.path.open('w', encoding='utf-8')

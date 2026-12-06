@@ -32,13 +32,13 @@ def initialize(generator):
 
 
 def _models():
+    import app_paths as _app_paths
     from rapidocr import RapidOCR
     from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
-    root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
     # Имя папки осталось от 3.9.2: набор моделей PP-OCRv6/v5 тот же, поэтому
     # после обновления rapidocr не качаем их заново.
-    root = root / "SI-HYX" / "rapidocr-3.9.2"
+    root = _app_paths.rapidocr_dir()
     root.mkdir(parents=True, exist_ok=True)
     common = {"Global.model_root_dir": str(root), "Global.use_cls": False,
               "Global.log_level": "error", "Det.thresh": .25,

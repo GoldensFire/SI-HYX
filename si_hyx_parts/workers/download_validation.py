@@ -69,7 +69,13 @@ def validate_streams(info, *, audio_only=False, expect_audio=None, duration=None
             raise DownloadValidationError(
                 "Не удалось проверить длительность скачанного файла.")
         required = max(d for _, d in durations if d is not None)
-    tolerance = max(2.0, min(5.0, required * 0.02))
+    # Для внешней метадаты сайта (duration) допуск мягче — многие сайты отдают
+    # округлённую или приблизительную длительность; для сравнения дорожек внутри
+    # самого файла оставляем жёсткий допуск.
+    if positive_seconds(duration) is not None:
+        tolerance = max(3.0, min(15.0, required * 0.05))
+    else:
+        tolerance = max(2.0, min(5.0, required * 0.02))
     for kind, length in durations:
         if length is not None and length + tolerance < required:
             name = "Звук" if kind == "audio" else "Видео"

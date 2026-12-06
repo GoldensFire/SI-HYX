@@ -56,11 +56,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+import app_paths as _app_paths
 try:
     from config import CONFIG_DIR, APP_NAME, APP_VERSION
 except Exception:  # pragma: no cover — вне приложения (тесты модуля в одиночку)
     APP_NAME, APP_VERSION = "SI-HYX", "0.0"
-    CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".unified_media_tool")
+    CONFIG_DIR = _app_paths.config_dir()
 
 USER_AGENT = f"{APP_NAME}/{APP_VERSION} (+https://github.com/GoldensFire/SI-HYX)"
 
@@ -102,7 +103,7 @@ MANGADEX_BASE = "https://api.mangadex.org"
 SAKUGA_BASE = "https://sakugabooru.com"
 
 # Кэш мастер-листа AMQ: ответ ~16 МБ, а меняется он раз в сутки.
-AMQ_CACHE_PATH = os.path.join(CONFIG_DIR, "animepack_amq_library.json")
+AMQ_CACHE_PATH = os.path.join(_app_paths.db_dir(), "animepack_amq_library.json")
 AMQ_CACHE_TTL = 24 * 3600
 
 

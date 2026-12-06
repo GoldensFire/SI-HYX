@@ -66,8 +66,8 @@ except Exception:  # pragma: no cover
 # Просмотры и «индекс популярности» берутся из базы Shikimori генератора
 # аниме-паков (si_hyx_parts/shikimori_tab/pack_index.py) — своего кеша нет.
 try:
-    from config import CONFIG_DIR
-    _COVERS_CACHE_DIR = os.path.join(CONFIG_DIR, "shikimori_covers")
+    import app_paths as _app_paths
+    _COVERS_CACHE_DIR = _app_paths.app_cache_dir("shikimori_covers", "shikimori_covers")
 except Exception:  # pragma: no cover
     _COVERS_CACHE_DIR = ""
 # Обложки на диске (по просьбе пользователя — не тянуть их заново по сети при

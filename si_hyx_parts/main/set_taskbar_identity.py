@@ -164,6 +164,43 @@ def _notify_already_running():
         pass
 
 
+def _release_single_instance_mutex():
+    """Освобождает single-instance мьютекс (нужно перед чистым перезапуском)."""
+    handle = getattr(_api, "_instance_mutex_handle", None)
+    if not handle or not _api.IS_WIN:
+        return
+    _api._instance_mutex_handle = None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+def _relaunch_self():
+    """Запускает новый экземпляр приложения после смены режима хранения."""
+    _release_single_instance_mutex()
+    try:
+        if getattr(_api.sys, "frozen", False):
+            cmd = [_api.sys.executable, *_api.sys.argv[1:]]
+        else:
+            cmd = [_api.sys.executable, _api.os.path.abspath(_api.__file__), *_api.sys.argv[1:]]
+        DETACHED = getattr(_api.subprocess, "DETACHED_PROCESS", 0)
+        NEWGRP = getattr(_api.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        _api.subprocess.Popen(
+            cmd,
+            cwd=_api.os.path.dirname(_api.os.path.abspath(cmd[0])),
+            creationflags=DETACHED | NEWGRP if _api.IS_WIN else 0,
+            close_fds=True,
+        )
+    except Exception:
+        pass
+
+
 def main():
     # Режим нативного апдейтера: `SI-HYX.exe --apply-update <job.json>`.
     # Запускается ДО single-instance мьютекса и без главного окна.
@@ -208,10 +245,7 @@ def main():
     # (замер: «Поиск по сабам» строился 16,5 с вместо 2,7; с 1 мс — 10 с).
     _api.sys.setswitchinterval(0.001)
 
-    from diagnostic_logging import start_file
-    start_file(_api.CONFIG_DIR)
-    _api.qInstallMessageHandler(_api._qt_message_filter)
-    _api._install_crash_handler()
+    import app_paths as _app_paths
 
     app = _api.QApplication(_api.sys.argv)
     app.setStyle("Fusion")
@@ -233,6 +267,26 @@ def main():
     _api.install_hover_tips(app)
     if _api.APP_ICON:
         app.setWindowIcon(_api.QIcon(_api.APP_ICON))
+
+    # Мастер переноса данных (первый запуск портативной сборки при наличии
+    # старых данных в %APPDATA% / %USERPROFILE%). Запускается ДО открытия лога
+    # и UnifiedWindow, чтобы не трогать диск и настройки до выбора пользователя.
+    try:
+        from si_hyx_parts.main.portability_migration import run_startup_migration_if_needed
+        mig_action = run_startup_migration_if_needed()
+    except Exception:
+        mig_action = "continue"
+    if mig_action == "restart_system":
+        _relaunch_self()
+        _api.sys.exit(0)
+    if mig_action == "cancel":
+        _release_single_instance_mutex()
+        _api.sys.exit(0)
+
+    from diagnostic_logging import start_file
+    start_file(_app_paths.log_dir())
+    _api.qInstallMessageHandler(_api._qt_message_filter)
+    _api._install_crash_handler()
 
     import process_guard
     process_guard.start_stale_temp_cleanup()

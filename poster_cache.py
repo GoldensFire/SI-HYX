@@ -26,20 +26,28 @@ import re
 import threading
 from typing import Optional
 
-try:
-    from config import CONFIG_DIR
-except Exception:  # pragma: no cover — модуль должен жить и без приложения
-    CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".si-hyx")
+import app_paths as _app_paths
+
+CONFIG_DIR = _app_paths.config_dir()
 
 # Папка с обложками лежит рядом с настройками — там же, где кэш каталога
 # Shikimori и память о показанных кадрах.
-POSTER_CACHE_DIR = os.path.join(CONFIG_DIR, "animepack_posters")
+POSTER_CACHE_DIR = _app_paths.app_cache_dir("posters", "animepack_posters")
 
 # Сколько всего мегабайт держим. Постер весит 100–400 КБ, так что даже сотня
 # мегабайт — это несколько сотен тайтлов; вылезли за потолок — выбрасываем самые
 # давние по времени последнего ОБРАЩЕНИЯ (не скачивания): часто нужные обложки
-# так остаются, а разовые уходят.
-POSTER_CACHE_MB = 5120
+# так остаются, а разовые уходят. На съёмном диске в портативном режиме лимит
+# автоматически снижается (см. app_paths.default_bulk_cache_mb).
+POSTER_CACHE_MB = _app_paths.default_bulk_cache_mb() // 2
+
+
+def set_limit_mb(limit_mb: int) -> int:
+    """Устанавливает лимит кладовой обложек (МБ); 0 — авто по типу диска."""
+    global POSTER_CACHE_MB
+    val = int(limit_mb or 0)
+    POSTER_CACHE_MB = max(64, val) if val > 0 else (_app_paths.default_bulk_cache_mb() // 2)
+    return POSTER_CACHE_MB
 
 _LOCK = threading.Lock()
 _EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")

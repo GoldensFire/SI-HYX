@@ -47,7 +47,19 @@ class EditTabSessionMixin:
             # запуска не затираем нулями.
             playhead = self._session_playhead
             view = list(self._session_view) if self._session_view else None
-        return {'playhead': playhead, 'view': view, 'files': self._session_files,
+        import app_paths as _app_paths
+        def _enc_spec(spec):
+            if isinstance(spec, list) and len(spec) > 1 and spec[0] == 'ext':
+                return ['ext', _app_paths.encode_portable_path(str(spec[1]))]
+            return spec
+        enc_files = {}
+        for k, rec in self._session_files.items():
+            if isinstance(rec, dict):
+                enc_files[k] = {
+                    'audio': _enc_spec(rec.get('audio')),
+                    'subs': _enc_spec(rec.get('subs')),
+                }
+        return {'playhead': playhead, 'view': view, 'files': enc_files,
                 **self._link_state()}
 
     def _session_load(self, state):
@@ -163,11 +175,13 @@ class EditTabSessionMixin:
         elif spec[0] == 'none':
             target = ('none', None)
         elif spec[0] == 'ext' and len(spec) > 1:
+            import app_paths as _app_paths
+            ext_path = _app_paths.rebind_config_file(str(spec[1]))
             target = next((e for e in self._audio_entries
-                           if e[0] == 'ext' and self._session_same_path(e[1], spec[1])), None)
+                           if e[0] == 'ext' and self._session_same_path(e[1], ext_path)), None)
             if target is None:
-                if _api.os.path.exists(spec[1]):
-                    self._add_external_audio(spec[1])
+                if ext_path and _api.os.path.exists(ext_path):
+                    self._add_external_audio(ext_path)
                 return
         if target is None or target not in self._audio_entries:
             return
@@ -183,11 +197,13 @@ class EditTabSessionMixin:
             target = next((('emb', i) for i, s in enumerate(self._sub_streams)
                            if s.get('index') == spec[1]), None)
         elif spec[0] == 'ext':
+            import app_paths as _app_paths
+            ext_path = _app_paths.rebind_config_file(str(spec[1]))
             target = next((e for e in self._sub_entries
-                           if e[0] == 'ext' and self._session_same_path(e[1], spec[1])), None)
+                           if e[0] == 'ext' and self._session_same_path(e[1], ext_path)), None)
             if target is None:
-                if _api.os.path.exists(spec[1]):
-                    self._add_external_sub(spec[1])
+                if ext_path and _api.os.path.exists(ext_path):
+                    self._add_external_sub(ext_path)
                 return
         if target is None or target not in self._sub_entries:
             return

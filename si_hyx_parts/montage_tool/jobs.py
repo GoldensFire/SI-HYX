@@ -196,8 +196,8 @@ NO_CONTROL = Control()
 
 def cache_dir(*parts):
     """Папка кэша montage_tool (создаётся)."""
-    root = _api.os.environ.get(CACHE_ENV) or _api.os.path.join(
-        _api.os.path.expanduser("~"), ".cache", "si-hyx-montage")
+    import app_paths as _app_paths
+    root = _api.os.environ.get(CACHE_ENV) or str(_app_paths.montage_cache_dir())
     path = _api.os.path.join(root, *parts)
     _api.os.makedirs(path, exist_ok=True)
     return path

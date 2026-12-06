@@ -7,7 +7,7 @@ from si_hyx_parts.tabs.media_tab_settings import MediaTabSettingsMixin
 
 
 class MediaTab(MediaTabSettingsMixin, _api.QWidget):
-    thumb_sig = _api.pyqtSignal(str, _api.QIcon)
+    thumb_sig = _api.pyqtSignal(str, object)
     media_info_sig = _api.pyqtSignal(str, str, str, float)  # iid, размер, битрейт, длительность(с)
     media_lufs_sig = _api.pyqtSignal(str, object)           # iid, LUFS до (или None)
 
@@ -520,6 +520,10 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
         try:
             item = self._find_item(iid)
             if item:
+                if isinstance(icon, _api.QImage):
+                    if icon.isNull():
+                        return
+                    icon = _api.QIcon(_api.QPixmap.fromImage(icon))
                 item.setIcon(0, icon)
         except Exception: pass
 

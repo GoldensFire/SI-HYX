@@ -23,9 +23,9 @@ class LocalThumbnailRunnable(_api.QRunnable):
                                 pass
                         if _api.ImageOps: im = _api.ImageOps.exif_transpose(im)
                         im.thumbnail((320, 180), _api.Image.LANCZOS)
-                        icon = _api.pil_to_qicon(im)
-                        if not icon.isNull():
-                            self.signal.emit(self.iid, icon)
+                        qimg = _api.pil_to_qimage(im)
+                        if not qimg.isNull():
+                            self.signal.emit(self.iid, qimg)
                             return
                 except Exception: pass
             out = _api.os.path.join(_api.TEMP_DIR, f"thumb_{self.iid}.png")
@@ -43,13 +43,13 @@ class LocalThumbnailRunnable(_api.QRunnable):
                     if _api.Image:
                         with _api.Image.open(out) as im:
                             im.thumbnail((160, 90))
-                            icon = _api.pil_to_qicon(im)
-                            if not icon.isNull(): self.signal.emit(self.iid, icon)
+                            qimg = _api.pil_to_qimage(im)
+                            if not qimg.isNull(): self.signal.emit(self.iid, qimg)
                     else:
                         with open(out, "rb") as f:
                             data = f.read()
-                        pix = _api.QPixmap()
-                        if pix.loadFromData(data): self.signal.emit(self.iid, _api.QIcon(pix))
+                        qimg = _api.QImage()
+                        if qimg.loadFromData(data): self.signal.emit(self.iid, qimg)
                 except Exception: pass
                 try: _api.os.remove(out)
                 except Exception: pass
@@ -60,33 +60,48 @@ _api.LocalThumbnailRunnable = LocalThumbnailRunnable
 
 
 class RemoteThumbnailRunnable(_api.QRunnable):
-    def __init__(self, url, iid, signal):
-        super().__init__(); self.url = url; self.iid = iid; self.signal = signal
-    def run(self):
-        if not self.url: return
-        tmp = _api.os.path.join(_api.TEMP_DIR, f"yt_thumb_{self.iid}.tmp")
-        try:
-            with _api.http_get(self.url, headers={'User-Agent': _api.USER_AGENT}, timeout=20) as r, open(tmp, 'wb') as f:
-                f.write(r.read())
+    _MAX_THUMB_BYTES = 10 * 1024 * 1024  # лимит 10 МБ на миниатюру
 
+    def __init__(self, url, iid, signal, proxy=""):
+        super().__init__()
+        self.url = url
+        self.iid = iid
+        self.signal = signal
+        self.proxy = (proxy or "").strip()
+
+    def run(self):
+        if not self.url:
+            return
+        try:
+            buf = _api.io.BytesIO()
+            total = 0
+            with _api.http_get(
+                self.url, headers={'User-Agent': _api.USER_AGENT},
+                timeout=20, proxy=self.proxy,
+            ) as r:
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > self._MAX_THUMB_BYTES:
+                        return
+                    buf.write(chunk)
+            data = buf.getvalue()
+            if not data:
+                return
             if _api.Image:
-                with _api.Image.open(tmp) as im:
+                with _api.Image.open(_api.io.BytesIO(data)) as im:
                     im.thumbnail((160, 90))
-                    icon = _api.pil_to_qicon(im)
-                    if not icon.isNull(): self.signal.emit(self.iid, icon)
+                    qimg = _api.pil_to_qimage(im)
+                    if not qimg.isNull():
+                        self.signal.emit(self.iid, qimg)
             else:
-                with open(tmp, 'rb') as f:
-                    data = f.read()
-                pix = _api.QPixmap()
-                if pix.loadFromData(data): self.signal.emit(self.iid, _api.QIcon(pix))
+                qimg = _api.QImage()
+                if qimg.loadFromData(data):
+                    self.signal.emit(self.iid, qimg)
         except Exception:
             pass
-        finally:
-            try:
-                if _api.os.path.exists(tmp):
-                    _api.os.remove(tmp)
-            except Exception:
-                pass
 
 RemoteThumbnailRunnable.__module__ = _api.__name__
 _api.RemoteThumbnailRunnable = RemoteThumbnailRunnable

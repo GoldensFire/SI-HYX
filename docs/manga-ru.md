@@ -450,4 +450,3 @@ except и пределы размеров. Тесты не используют 
 - [db_rows.py](../si_hyx_parts/animepack_tab/db_rows.py)
 - [index_tooltip.py](../si_hyx_parts/animepack_tab/index_tooltip.py)
 - [manga_source_controls.py](../si_hyx_parts/animepack_tab/manga_source_controls.py)
-- [CODE_MAP.md](../CODE_MAP.md).

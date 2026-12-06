@@ -116,7 +116,7 @@ REM    обновлении, если внешние ассеты не меня�
 REM    tools\make_release_zip.py быстрее Compress-Archive, печатает прогресс для
 REM    build_gui.py и заменяет готовый архив только после успешной записи.
 echo [STEP 5/9] Creating update archive...
-python -u tools\make_release_zip.py "dist\%RELEASE_NAME%" "dist\%UPDATE_ZIP%" --step 5
+python -u tools\make_release_zip.py "dist\%RELEASE_NAME%" "dist\%UPDATE_ZIP%" --step 5 --root-name SI-HYX
 if errorlevel 1 (
     echo [ERROR] Could not create update archive.
     if not "%NONINTERACTIVE%"=="1" pause
@@ -154,10 +154,13 @@ if errorlevel 1 (
 
 REM 8) full-архив (код + bin + models + .binver). Для новых клиентов и при
 REM    изменённых внешних ассетах (новый bin или новая модель).
+REM    Корневая папка внутри архива — фиксированная «SI-HYX\» (без номера версии),
+REM    чтобы распаковка поверх существующей установки обновляла код и не трогала
+REM    портативную папку «SI-HYX\data\».
 REM    Если bin/.binver совпал с прошлым full-архивом, bin/models переносятся
 REM    из него как есть — их повторное сжатие и было основной потерей времени.
 echo [STEP 8/9] Creating full archive...
-python -u tools\make_release_zip.py "dist\%RELEASE_NAME%" "dist\%FULL_ZIP%" --step 8 --reuse-assets-from "dist"
+python -u tools\make_release_zip.py "dist\%RELEASE_NAME%" "dist\%FULL_ZIP%" --step 8 --root-name SI-HYX --reuse-assets-from "dist"
 if errorlevel 1 (
     echo [ERROR] Could not create full archive.
     if not "%NONINTERACTIVE%"=="1" pause

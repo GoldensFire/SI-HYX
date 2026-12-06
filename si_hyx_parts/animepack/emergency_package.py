@@ -94,15 +94,17 @@ def _targets(generator, songs, out_path):
         title = generator.s.title or 'Сгенерировано в SI-HYX'
     name = ap.safe_filename(title, 'Аниме пак') + '.siq'
     targets = [Path(out_path)] if out_path else []
+    import app_paths as _app_paths
     if generator.s.out_dir.strip():
-        targets.append(Path(generator.s.out_dir.strip()) / name)
+        cand_out = _app_paths.decode_portable_path(generator.s.out_dir.strip())
+        if cand_out and _app_paths.path_drive_exists(cand_out):
+            targets.append(Path(cand_out) / name)
     try:
         from utils import default_download_dir
         targets.append(Path(default_download_dir()) / name)
     except Exception:
         pass
-    from config import CONFIG_DIR
-    targets.append(Path(CONFIG_DIR) / 'partial_packs' / name)
+    targets.append(Path(_app_paths.config_dir()) / 'partial_packs' / name)
     targets.append(Path(tempfile.gettempdir()) / name)
     return list(dict.fromkeys(targets))
 
