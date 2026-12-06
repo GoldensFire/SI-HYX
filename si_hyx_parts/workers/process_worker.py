@@ -60,20 +60,20 @@ def _reserve_out_path(worker, out_dir, name, suffix, ext, src_path=None, *,
     reserved = getattr(worker, '_reserved_outs', None)
 
     def _pick():
-        def _taken(cand, check_disk=False):
+        def _taken(cand):
             cn = _norm_path(cand)
             if reserved is not None and cn in reserved:
                 return True
             if cn in other_sources:
                 return True
-            if not allow_overwrite_src and src_norm and cn == src_norm:
-                return True
-            if check_disk and _api.os.path.exists(cand):
+            if src_norm and cn == src_norm:
+                return not allow_overwrite_src
+            if _api.os.path.exists(cand):
                 return True
             return False
 
         cand = _api.os.path.join(out_dir, f"{name}{suffix}{ext}")
-        if not _taken(cand, check_disk=False):
+        if not _taken(cand):
             if reserved is not None:
                 reserved.add(_norm_path(cand))
             return cand
@@ -82,14 +82,14 @@ def _reserve_out_path(worker, out_dir, name, suffix, ext, src_path=None, *,
         if not eff_suffix and fallback_tag:
             eff_suffix = fallback_tag
             cand = _api.os.path.join(out_dir, f"{name}{eff_suffix}{ext}")
-            if not _taken(cand, check_disk=False):
+            if not _taken(cand):
                 if reserved is not None:
                     reserved.add(_norm_path(cand))
                 return cand
 
         for n in range(2, 10000):
             cand = _api.os.path.join(out_dir, f"{name} ({n}){eff_suffix}{ext}")
-            if not _taken(cand, check_disk=True):
+            if not _taken(cand):
                 if reserved is not None:
                     reserved.add(_norm_path(cand))
                 return cand
@@ -133,6 +133,28 @@ class _ImgRunnable(_api.QRunnable):
 _ImgRunnable.__module__ = _api.__name__
 _api._ImgRunnable = _ImgRunnable
 
+
+class _AudioRunnable(_api.QRunnable):
+    """Обёртка для параллельной обработки одного аудиофайла в QThreadPool."""
+    def __init__(self, worker, item, start):
+        super().__init__()
+        self.worker = worker
+        self.item = item
+        self.start = start
+
+    def run(self):
+        try:
+            self.worker._process_item(self.item, False, self.start, weight=1)
+        except Exception as e:
+            try:
+                self.worker.log.emit(f"Внутренняя ошибка потока аудио: {e}")
+            except Exception:
+                pass
+
+
+_AudioRunnable.__module__ = _api.__name__
+_api._AudioRunnable = _AudioRunnable
+
 class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin,
                     _api.QThread):
     progress = _api.pyqtSignal(str, int)
@@ -164,6 +186,8 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
         self.removed_ids = removed_ids if removed_ids is not None else set()
         self.svt_available = _api.require_svt()
         self._img_pool = None  # QThreadPool для параллельной обработки изображений
+        self._audio_pool = None  # QThreadPool для параллельной обработки аудио (до 2)
+        self._finished_ids = set()
         self._active_count = 0
         self._active_lock = _api.threading.Lock()
         self._max_threads = 1
@@ -286,15 +310,85 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     pass
         # Видео — кэшированный ffprobe + белый список форматов с альфой
         # (проверка `'a' in fmt` ложно срабатывала на `pal8` и `gray10le/12le/16le`).
+        # Для VP9/VP8 WebM с прозрачностью ffprobe часто отдаёт pix_fmt=yuv420p,
+        # но выставляет тег alpha_mode=1 — проверяем и его.
         try:
             fmt = _api.get_pix_fmt(path)
             _ALPHA_PREFIXES = (
                 'yuva', 'gbrap', 'rgba', 'bgra', 'argb', 'abgr',
                 'ya8', 'ya16', 'ayuv', 'vuya',
             )
-            return fmt.startswith(_ALPHA_PREFIXES)
+            if fmt.startswith(_ALPHA_PREFIXES):
+                return True
+            streams = _api.probe_media(path).get("streams") or []
+            st = next((s for s in streams if s.get("codec_type") == "video"), None)
+            if st:
+                tags = st.get("tags") or {}
+                for k, v in tags.items():
+                    if str(k).lower() == "alpha_mode" and str(v).strip().lower() in ("1", "true", "yes"):
+                        return True
+            return False
         except Exception:
             return False
+
+    @staticmethod
+    def _alpha_input_decoder_args(path: str) -> list:
+        """Для VP9/VP8 WebM с alpha_mode=1 встроенный декодер vp9/vp8 теряет
+        альфу — нужно явно указать -c:v libvpx-vp9 / libvpx до -i."""
+        try:
+            streams = _api.probe_media(path).get("streams") or []
+            st = next((s for s in streams if s.get("codec_type") == "video"), None)
+            if not st:
+                return []
+            tags = st.get("tags") or {}
+            has_tag = any(
+                str(k).lower() == "alpha_mode" and str(v).strip().lower() in ("1", "true", "yes")
+                for k, v in tags.items()
+            )
+            if not has_tag:
+                return []
+            codec = str(st.get("codec_name") or "").strip().lower()
+            if codec == "vp9":
+                return ["-c:v", "libvpx-vp9"]
+            if codec == "vp8":
+                return ["-c:v", "libvpx"]
+        except Exception:
+            pass
+        return []
+
+    @staticmethod
+    def _bt709_setparams_vf(path: str) -> str:
+        """Для HD-видео без цветовых тегов возвращает фильтр
+        `setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709`.
+
+        В FFmpeg 8 выходной флаг `-colorspace bt709` заставляет авто-масштабировщик
+        (auto_scale) пересчитывать пиксели из `csp:unknown` (трактуется как BT.601)
+        в `csp:bt709`, что сдвигает насыщенные цвета до ~25-29 уровней из 255.
+        Пометка входа через setparams устраняет ложный пересчёт для HD без тегов.
+        SD (480p/576p) и явно размеченный BT.601 не трогаем — для них пересчёт
+        из BT.601 в BT.709 корректен."""
+        try:
+            streams = _api.probe_media(path).get("streams") or []
+            st = next((s for s in streams if s.get("codec_type") == "video"), None)
+            if not st:
+                return ""
+            w = int(st.get("width") or 0)
+            h = int(st.get("height") or 0)
+            if max(w, h) < 1280 and min(w, h) < 720:
+                return ""
+            vals = [
+                str(st.get(k) or "").strip().lower()
+                for k in ("color_primaries", "color_transfer", "color_space")
+            ]
+        except Exception:
+            return ""
+        _UNTAGGED = {"", "unknown", "unspecified", "n/a"}
+        _ALLOWED = _UNTAGGED | {"bt709"}
+        if any(v not in _ALLOWED for v in vals):
+            return ""
+        if not any(v in _UNTAGGED for v in vals):
+            return ""
+        return "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 
     @staticmethod
     def _bt709_color_args(path: str) -> list:
@@ -532,12 +626,35 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                                     and abs(speed_factor - 1.0) <= 0.01)
             step1_needed = (not single_pass_video) and (not single_pass_copy) and (
                 is_hevc or bool(audio_filters) or (is_video and abs(speed_factor - 1.0) > 0.01))
+            # FPS из настроек считаем заранее, чтобы keep_timing видел, реально ли
+            # меняется частота кадров («Исходный (max 30)» на VFR ≤30.5 fps не
+            # ставит -r и обязан сохранять тайминг через -fps_mode passthrough).
+            fps_args = (self._fps_args(sv.get('fps', 'Исходный') or 'Исходный',
+                                       current_input, src_fps)
+                        if (is_video and video_enabled) else [])
             # Сохранять исходный тайминг кадров: VFR-источники (TikTok, записи экрана)
             # иначе растягиваются кодером до CFR-30 и итог становится длиннее. Только
             # при нормальной скорости и без принудительного fps.
             keep_timing = ((single_pass_video or single_pass_copy)
                            and abs(speed_factor - 1.0) <= 0.01
-                           and str(sv.get('fps', 'Исходный')) == 'Исходный')
+                           and not fps_args)
+
+            # Единое правило для звука при видео (и с перекодированием видео, и
+            # при копии видео): если есть аудиофильтры ИЛИ выбран явный битрейт
+            # (не 'auto') ИЛИ кодек источника несовместим с MP4 — кодируем в Opus;
+            # иначе копируем дорожку без потерь.
+            explicit_abr = str(sel_br).lower() != 'auto'
+            _mp4_audio_ok = True
+            if is_video and not remove_audio and not audio_filters and not explicit_abr:
+                try:
+                    _, _, _, _, _src_ac = _api.get_media_info(current_input)
+                except Exception:
+                    _src_ac = None
+                _mp4_audio_ok = ((_src_ac or "").lower()
+                                 in ("", "aac", "opus", "mp3", "ac3", "eac3", "alac", "flac", "mp2"))
+            need_audio_reencode = (not is_video) or bool(audio_filters) or explicit_abr or (not _mp4_audio_ok)
+            want_inline_lufs = bool(not remove_audio and (sa.get('norm') or step1_needed))
+            inline_after_lufs = None
 
             # Кап длительности вывода = длине источника. Звук после loudnorm +
             # добивки Opus-кадров оказывается на ~50–70 мс длиннее видеодорожки
@@ -586,7 +703,8 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     # старт/склейку, реальный кап длины даёт -t (ниже).
                     cmd_step1 += ["-af", self._af_arg(
                         audio_filters,
-                        trim_tail=bool((not is_video) and normal_speed and audio_filters))]
+                        trim_tail=bool((not is_video) and normal_speed and audio_filters),
+                        measure_lufs=want_inline_lufs)]
                     cmd_step1 += ["-c:a", audio_codec, "-b:a", audio_bitrate]
                 if is_video: cmd_step1 += ["-c:v", "copy"]
                 else:
@@ -606,35 +724,40 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                 cmd_step1 += [temp_intermediate]
 
                 orig_size = _api.os.path.getsize(path) if _api.os.path.exists(path) else 1
-                self.run_ffmpeg_capture(cmd_step1, max(1, int(orig_size/1000000)), cb, label="Кодирование аудио", cancel_check=lambda: item["iid"] in self.removed_ids)
+                step1_stderr = self.run_ffmpeg_capture(cmd_step1, max(1, int(orig_size/1000000)), cb, label="Кодирование аудио", cancel_check=lambda: item["iid"] in self.removed_ids)
                 current_input = temp_intermediate
 
                 if not remove_audio:
                     try:
-                        after_norm = self.measure_loudness(temp_intermediate)
+                        after_norm = ProcessWorker._parse_ebur128_lufs(step1_stderr)
+                        if after_norm is None:
+                            after_norm = self.measure_loudness(temp_intermediate)
                         self.update_lufs_sig.emit(item['iid'], before_lufs, after_norm)
                     except Exception: pass
 
             if is_video and video_enabled:
                 if not self.svt_available: raise Exception("libsvtav1 отсутствует — отмена перекодирования.")
                 # Аудио в одно-проходном режиме (Pass-1 пропущен): применяем
-                # фильтры и кодируем opus прямо здесь. aresample=async=1 + отсутствие
-                # .mkv-кругового прохода убирают сдвиг/удлинение аудио. Без фильтров —
-                # копируем исходную дорожку без потерь.
+                # фильтры и/или выбранный битрейт, кодируя opus прямо здесь.
+                # Без фильтров и при битрейте «auto» — копируем дорожку без потерь.
                 if remove_audio:
                     step2_audio = ["-an"]
-                elif single_pass_video and audio_filters:
-                    # trim_tail завязан ТОЛЬКО на скорость, не на keep_timing/fps:
+                elif single_pass_video and need_audio_reencode:
+                    # trim_tail завязан ТОЛЬКО на скорость и наличие фильтров:
                     # подрезка хвоста нужна и когда сменили fps (см. _af_arg).
-                    step2_audio = ["-af", self._af_arg(audio_filters, trim_tail=normal_speed),
+                    step2_audio = ["-af", self._af_arg(
+                                       audio_filters,
+                                       trim_tail=bool(normal_speed and audio_filters),
+                                       measure_lufs=want_inline_lufs),
                                    "-c:a", audio_codec, "-b:a", audio_bitrate]
                 else:
                     step2_audio = ["-c:a", "copy"]
                 timing_args = ["-fps_mode", "passthrough"] if keep_timing else []
                 # current_input здесь всегда == path: step1_needed исключает
                 # single_pass_video (см. выше), поэтому trim ещё не применён.
+                vpx_dec = ProcessWorker._alpha_input_decoder_args(current_input) if feed is None else []
                 src_in = (feed.input_args if feed is not None
-                          else trim_pre + ["-i", current_input] + trim_post)
+                          else trim_pre + vpx_dec + ["-i", current_input] + trim_post)
                 color_args = (list(_REVEAL_COLOR) if feed is not None
                               else self._color_args(item, current_input))
                 cmd_step2 = [_api.FFMPEG, "-y"] + src_in \
@@ -658,11 +781,7 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                 # с ними.
 
                 # FPS из настроек — ОДИН раз на оба профиля («Стандартный» и
-                # «Тёмные сцены»). Раньше `-r` дописывался только к cmd_step2, и
-                # в профиле «Тёмные сцены» настройка FPS молча игнорировалась:
-                # 60-кадровый источник с «Исходный (max 30)» выходил как 60 fps.
-                fps_args = self._fps_args(sv.get('fps', 'Исходный') or 'Исходный',
-                                          current_input, src_fps)
+                # «Тёмные сцены»).
                 cmd_step2 += fps_args
 
                 preset_mode = sv.get('preset_mode', 'std')
@@ -671,18 +790,12 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                 # в настройках (c_tune в tabs.py) — см. _av1_encoder_args.
                 video_tune = int(sv.get('tune', 0))
 
-                # Метрика: 'none' — ручной CRF как есть; 'xpsnr' — CRF на этот
-                # файл подбирается самостоятельно (_metric_crf_search, без
-                # внешних инструментов) под целевое значение метрики (кодек
-                # всегда SVT-AV1, тюнинг энкодера — video_tune выше, тот же,
-                # что и в финальном кодировании — см. _av1_encoder_args).
-
                 # preset/pix_fmt для пробных кодирований (поиск CRF и/или разовый
                 # замер итоговой оценки XPSNR) — те же, что пойдут в реальный
-                # финальный энкод этого профиля (см. is_dark_scenes/else дальше).
+                # финальный энкод этого профиля.
+                has_alpha = feed is None and self._source_has_alpha(current_input)
                 preset_for_search = sv.get('pre', 0) if is_dark_scenes else sv.get('pre', 8)
-                search_pix_fmt = self._choose_pix_fmt(
-                    feed is None and self._source_has_alpha(current_input))
+                search_pix_fmt = self._choose_pix_fmt(has_alpha)
                 # Сэмпл строится ОДИН раз и переживает и подбор CRF, и
                 # последующий разовый замер оценки — поэтому убираем его здесь.
                 # Когда замеров не будет вовсе (метрика выкл. и колонка оценки
@@ -703,15 +816,49 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                             if _api.os.path.exists(metric_sample_tmp): _api.os.remove(metric_sample_tmp)
                         except Exception: pass
 
-                if is_dark_scenes:
-                    # Профиль «Тёмные сцены»: 10-бит, одно-проходный CRF AV1.
-                    # SVT-AV1 НЕ поддерживает multi-pass в режиме CRF
-                    # ("CRF does not support multi-pass. Use single pass."),
-                    # поэтому используем один проход. Для CRF (постоянное качество)
-                    # 2-pass всё равно не даёт выигрыша. crf — либо ручной, либо
-                    # уже подобран _metric_crf_search под целевую метрику (см. блок выше).
-                    has_alpha = feed is None and self._source_has_alpha(current_input)
-                    pix_fmt = self._choose_pix_fmt(has_alpha)
+                pix_fmt = self._choose_pix_fmt(has_alpha)
+                if has_alpha and 'libvpx-vp9' in _api.detect_ffmpeg_encoders():
+                    # libsvtav1 не поддерживает yuva420p → переключаемся на VP9+WebM
+                    # в ОБОИХ профилях («Стандарт» и «Тёмные сцены»).
+                    self.log.emit("Альфа-канал → выход: VP9 WebM (SVT-AV1 alpha не поддерживает)")
+                    attempted_out = _reserve_out_path(
+                        self, out_dir, out_name, suffix, ".webm", path,
+                        fallback_tag="_out")
+                    out = attempted_out
+                    # WebM принимает только Opus/Vorbis: копировать AAC/PCM/MP3
+                    # нельзя — перекодируем в libopus.
+                    if not remove_audio and step2_audio == ["-c:a", "copy"]:
+                        try:
+                            _, _, _, _, src_acodec = _api.get_media_info(current_input)
+                        except Exception:
+                            src_acodec = None
+                        if (src_acodec or "").lower() not in ("opus", "vorbis"):
+                            step2_audio = [
+                                "-af", self._af_arg([], trim_tail=False, measure_lufs=want_inline_lufs),
+                                "-c:a", audio_codec, "-b:a", audio_bitrate,
+                            ]
+                    vp9_cpu = max(0, min(5, int(sv.get('pre', 2))))
+                    cmd_step2 += ["-c:v", "libvpx-vp9",
+                                  "-crf", str(crf), "-b:v", "0",
+                                  "-deadline", "good", "-cpu-used", str(vp9_cpu),
+                                  "-row-mt", "1", "-tile-columns", "2",
+                                  "-pix_fmt", "yuva420p"]
+                    if vf_arg: cmd_step2 += ["-vf", vf_arg]
+                    cmd_step2 += ["-threads", "0"] + step2_audio + dur_cap + [attempted_out]
+                    est = max(1, int(_api.os.path.getsize(current_input)/400000)) if _api.os.path.exists(current_input) else 10
+                    _tf = self._estimate_total_frames(current_input, speed_factor, cmd_step2,
+                                                       dur_override=(item.get('dur') if (trim or feed) else None),
+                                                       src_fps=src_fps)
+                    _calc = _api.RealETACalculator(_tf, pass_num=1, has_second_pass=False) if _tf > 0 else None
+                    enc_stderr = self.run_ffmpeg_capture(cmd_step2, est, cb, label="Кодирование видео (VP9 alpha)", eta_calc=_calc, cancel_check=lambda: item["iid"] in self.removed_ids,
+                                                         **feed_kw)
+                    inline_after_lufs = ProcessWorker._parse_ebur128_lufs(enc_stderr)
+                elif is_dark_scenes:
+                    # Профиль «Тёмные сцены»: 10-бит, одно-проходный CRF AV1 с
+                    # параметрами SVT-AV1 для теней (QM, luminance-qp-bias, variance boost).
+                    if has_alpha:
+                        self.log.emit("⚠ libvpx-vp9 недоступен — альфа будет потеряна (SVT-AV1 alpha не поддерживает)")
+                        pix_fmt = self._choose_pix_fmt(False)
                     preset_val = max(0, min(13, sv.get('pre', 0)))
                     est = max(1, int(_api.os.path.getsize(current_input)/400000)) if _api.os.path.exists(current_input) else 10
 
@@ -720,7 +867,7 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     ] + src_in \
                       + self._map_av_args(remove_audio, a_map_sel) + timing_args + ["-map_metadata", "-1", "-map_chapters", "-1"] \
                       + color_args + fps_args \
-                      + self._av1_encoder_args(crf, preset_val, pix_fmt, video_tune)
+                      + self._av1_encoder_args(crf, preset_val, pix_fmt, video_tune, dark_scenes=True)
                     if vf_arg:
                         cmd_dark += ["-vf", vf_arg]
                     cmd_dark += ["-threads", "0"] + step2_audio + dur_cap
@@ -729,56 +876,20 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     cmd_dark += [attempted_out]
 
                     self.log.emit("🌑 Тёмные сцены: кодирование (AV1 10-бит, CRF)...")
-                    # Адаптивное ETA по окну FPS (один проход CRF → has_second_pass=False).
                     _tf = self._estimate_total_frames(current_input, speed_factor, cmd_dark,
                                                        dur_override=(item.get('dur') if (trim or feed) else None),
                                                        src_fps=src_fps)
                     _calc = _api.RealETACalculator(_tf, pass_num=1, has_second_pass=False) if _tf > 0 else None
-                    self.run_ffmpeg_capture(cmd_dark, est, cb, label="AV1 кодирование (тёмные сцены)", eta_calc=_calc, cancel_check=lambda: item["iid"] in self.removed_ids,
-                                            **feed_kw)
-
+                    enc_stderr = self.run_ffmpeg_capture(cmd_dark, est, cb, label="AV1 кодирование (тёмные сцены)", eta_calc=_calc, cancel_check=lambda: item["iid"] in self.removed_ids,
+                                                         **feed_kw)
+                    inline_after_lufs = ProcessWorker._parse_ebur128_lufs(enc_stderr)
                 else:
                     # Стандартный профиль
-                    has_alpha = feed is None and self._source_has_alpha(current_input)
-                    pix_fmt = self._choose_pix_fmt(has_alpha)
-
-                    if has_alpha and 'libvpx-vp9' in _api.detect_ffmpeg_encoders():
-                        # libsvtav1 не поддерживает yuva420p → переключаемся на VP9+WebM.
-                        # 10-бит альфа (yuva420p10le) в libvpx-vp9 — экспериментальный
-                        # и «не широко поддерживаемый» формат (ffmpeg сам предупреждает
-                        # и требует -strict experimental), поэтому здесь принудительно
-                        # 8-бит yuva420p — единственный надёжно совместимый вариант для
-                        # прозрачного WebM.
-                        self.log.emit("Альфа-канал → выход: VP9 WebM (SVT-AV1 alpha не поддерживает)")
-                        attempted_out = _reserve_out_path(
-                            self, out_dir, out_name, suffix, ".webm", path,
-                            fallback_tag="_out")
-                        out = attempted_out
-                        # WebM принимает только Opus/Vorbis: копировать AAC/PCM/MP3
-                        # нельзя — перекодируем в libopus.
-                        if not remove_audio and step2_audio == ["-c:a", "copy"]:
-                            try:
-                                _, _, _, _, src_acodec = _api.get_media_info(current_input)
-                            except Exception:
-                                src_acodec = None
-                            if (src_acodec or "").lower() not in ("opus", "vorbis"):
-                                step2_audio = [
-                                    "-af", self._af_arg([], trim_tail=False),
-                                    "-c:a", audio_codec, "-b:a", audio_bitrate,
-                                ]
-                        vp9_cpu = max(0, min(5, int(sv.get('pre', 2))))
-                        cmd_step2 += ["-c:v", "libvpx-vp9",
-                                      "-crf", str(crf), "-b:v", "0",
-                                      "-deadline", "good", "-cpu-used", str(vp9_cpu),
-                                      "-row-mt", "1", "-tile-columns", "2",
-                                      "-pix_fmt", "yuva420p"]
-                    elif has_alpha:
+                    if has_alpha:
                         self.log.emit("⚠ libvpx-vp9 недоступен — альфа будет потеряна (SVT-AV1 alpha не поддерживает)")
-                        cmd_step2 += color_args
-                        cmd_step2 += self._av1_encoder_args(crf, max(0, min(13, sv.get('pre', 8))), self._choose_pix_fmt(False), video_tune)
-                    else:
-                        cmd_step2 += color_args
-                        cmd_step2 += self._av1_encoder_args(crf, max(0, min(13, sv.get('pre', 8))), pix_fmt, video_tune)
+                        pix_fmt = self._choose_pix_fmt(False)
+                    cmd_step2 += color_args
+                    cmd_step2 += self._av1_encoder_args(crf, max(0, min(13, sv.get('pre', 8))), pix_fmt, video_tune)
 
                     if vf_arg: cmd_step2 += ["-vf", vf_arg]
                     cmd_step2 += ["-threads", "0"] + step2_audio + dur_cap
@@ -787,13 +898,13 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     cmd_step2 += [attempted_out]
 
                     est = max(1, int(_api.os.path.getsize(current_input)/400000)) if _api.os.path.exists(current_input) else 10
-                    # Адаптивное ETA по скользящему окну FPS (одно-проходный CRF).
                     _tf = self._estimate_total_frames(current_input, speed_factor, cmd_step2,
                                                        dur_override=(item.get('dur') if (trim or feed) else None),
                                                        src_fps=src_fps)
                     _calc = _api.RealETACalculator(_tf, pass_num=1, has_second_pass=False) if _tf > 0 else None
-                    self.run_ffmpeg_capture(cmd_step2, est, cb, label="Кодирование видео", eta_calc=_calc, cancel_check=lambda: item["iid"] in self.removed_ids,
-                                            **feed_kw)
+                    enc_stderr = self.run_ffmpeg_capture(cmd_step2, est, cb, label="Кодирование видео", eta_calc=_calc, cancel_check=lambda: item["iid"] in self.removed_ids,
+                                                         **feed_kw)
+                    inline_after_lufs = ProcessWorker._parse_ebur128_lufs(enc_stderr)
 
             else:
                 if current_input != path:
@@ -816,9 +927,6 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     # Для видео-копии (single_pass_copy): passthrough сохраняет VFR-
                     # тайминг при `-c:v copy`, а aresample=async=1 убирает хвост
                     # loudnorm/опус-сдвиг — итог точно равен длине источника.
-                    af_direct = self._af_arg(
-                        audio_filters,
-                        trim_tail=bool(is_video and normal_speed and audio_filters))
                     # Видео тут НЕ перекодируется (-c:v copy) — при заданном trim
                     # рез всё равно останется привязан к ближайшему ключевому
                     # кадру (как обычная copy-обрезка), кадровая точность здесь
@@ -829,9 +937,15 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                         cmd_direct += ["-fps_mode", "passthrough"]
                     if remove_audio:
                         cmd_direct += ["-an"]
-                    else:
+                    elif need_audio_reencode:
+                        af_direct = self._af_arg(
+                            audio_filters,
+                            trim_tail=bool(is_video and normal_speed and audio_filters),
+                            measure_lufs=want_inline_lufs)
                         cmd_direct += ["-af", af_direct]
                         cmd_direct += ["-c:a", audio_codec, "-b:a", audio_bitrate]
+                    else:
+                        cmd_direct += ["-c:a", "copy"]
                     if is_video: cmd_direct += ["-c:v", "copy"]
                     else: cmd_direct += ["-vn"]
                     # Видео-КОПИЯ + аудиофильтры: loudnorm/opus добавляют «хвост»,
@@ -839,14 +953,17 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     # источника) обрезает лишний аудиохвост — см. определение выше.
                     cmd_direct += dur_cap
                     cmd_direct += [out]
-                    self.run_ffmpeg_capture(cmd_direct, max(1, int(_api.os.path.getsize(path)/1000000)), cb, label=None, cancel_check=lambda: item["iid"] in self.removed_ids)
+                    direct_stderr = self.run_ffmpeg_capture(cmd_direct, max(1, int(_api.os.path.getsize(path)/1000000)), cb, label=None, cancel_check=lambda: item["iid"] in self.removed_ids)
+                    inline_after_lufs = ProcessWorker._parse_ebur128_lufs(direct_stderr)
 
             if _api.os.path.exists(out):
-                # «После» LUFS: в одно-проходном режиме Pass-1 (где раньше мерили)
-                # пропущен — меряем по готовому файлу.
+                # «После» LUFS: в одно-проходном режиме берём из ebur128 в цепочке
+                # кодирования (без отдельного прохода); если ebur128 не сработал —
+                # резервный замер по готовому файлу.
                 if not remove_audio and (single_pass_video or single_pass_copy) and sa.get('norm'):
                     try:
-                        after_norm = self.measure_loudness(out)
+                        after_norm = (inline_after_lufs if inline_after_lufs is not None
+                                      else self.measure_loudness(out))
                         self.update_lufs_sig.emit(item['iid'], before_lufs, after_norm)
                     except Exception: pass
                 size_new = _api.os.path.getsize(out)
@@ -979,7 +1096,12 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
         увеличивают знаменатель прогресса."""
         with self._prog_lock:
             done = self._done_count
-        pending = sum(1 for it in list(self.queue) if not it.get('is_done', False))
+            finished = set(getattr(self, '_finished_ids', ()))
+        removed = getattr(self, 'removed_ids', ())
+        pending = sum(1 for it in list(self.queue)
+                      if not it.get('is_done', False)
+                      and it.get('iid') not in finished
+                      and it.get('iid') not in removed)
         return max(1, done + pending)
 
     @staticmethod
@@ -1027,10 +1149,10 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
         def item_prog(pct, pass_label=None, eta_sec=None):
             try:
                 if not smooth:
-                    # Параллельная обработка изображений: НЕ шлём частые % -сигналы
-                    # из множества потоков, но статус («Конвертация картинки N/X»)
-                    # обновляем при смене подписи — это редкое событие (раз в проход),
-                    # потоки/сигналы Qt безопасны.
+                    # Параллельная обработка изображений/аудио: для аудио обновляем
+                    # прогресс своей строки; общий прогресс двигается по завершению.
+                    if item.get('type') != 'IMG':
+                        self.progress.emit(iid, pct)
                     if pass_label and pass_label != last_label[0]:
                         last_label[0] = pass_label
                         self.status.emit(iid, pass_label, "proc")
@@ -1084,7 +1206,12 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                 item['out_path'] = out_path
             else:
                 self._guess_out_path(item, path)
-            self.status.emit(iid, "Готово", "done")
+            if item.get('_skipped_anim'):
+                self.status.emit(iid, "Пропущено (анимация)", "done")
+            elif item.get('_skipped_done'):
+                self.status.emit(iid, "Пропущен", "done")
+            else:
+                self.status.emit(iid, "Готово", "done")
             self.progress.emit(iid, 100)
         except Exception as e:
             if "StoppedByUser" in str(e):
@@ -1093,11 +1220,15 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
             else:
                 self.log.emit(f"Ошибка {_api.os.path.basename(path)}: {self._format_error(e)}")
                 self.status.emit(iid, "Ошибка", "err")
-            item['is_done'] = True
+            # НЕ ставим is_done=True при остановке/ошибке, чтобы повторный
+            # «Начать» сразу подхватил файл без ручного сброса статуса.
         finally:
             self._dec_active(weight)
             with self._prog_lock:
                 self._done_count += 1
+                fin = getattr(self, '_finished_ids', None)
+                if fin is not None:
+                    fin.add(iid)
                 done = self._done_count
             total = self._total_now()
             frac = done / total
@@ -1109,47 +1240,72 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
         self._done_count = 0
         self._prog_lock = _api.threading.Lock()
         self._processed_ids = set()   # iid'ы, уже отправленные в работу за этот запуск
+        self._finished_ids = set()    # iid'ы, завершившиеся за этот запуск (успех/ошибка/стоп)
         with self._out_lock:
             self._reserved_outs.clear()
         self._logged_cpu_msg = False
 
         cpu = max(1, _api.cpu_thread_count())
         img_workers = max(1, min(cpu, max(2, cpu // 2), 6))
+        audio_workers = max(1, min(2, cpu))
         self._img_aom_threads = max(1, cpu // img_workers)
+
+        def _is_pure_audio(it):
+            if it.get('type') == 'IMG' or it.get('project'):
+                return False
+            if it.get('audio_only'):
+                return True
+            return _api.os.path.splitext(it.get('path', ''))[1].lower() in _api.ALLOWED_AUDIO
 
         try:
             # Обрабатываем очередь по схеме «продюсер-потребитель»: постоянно
             # заглядываем в живой список self.queue, поэтому файлы, доброшенные во
-            # время обработки, тут же уходят в работу. Картинки кодируются параллельно
-            # в ОБЩЕМ пуле (с ограничением потоков и бюджетом пикселей) и НЕ блокируют
-            # диспетчеризацию через waitForDone — доброшенные картинки сразу занимают
-            # свободные потоки, не дожидаясь конца текущей пачки.
+            # время обработки, тут же уходят в работу. Картинки и аудио идут
+            # параллельно в своих пулах; видео — по одному на все ядра.
             while not self.stop_flag:
                 pending = [it for it in list(self.queue)
                            if not it.get('is_done', False)
                            and it.get('iid') not in self._processed_ids
                            and it.get('iid') not in self.removed_ids]
                 images = [it for it in pending if it.get('type') == 'IMG']
-                others = [it for it in pending if it.get('type') != 'IMG']
+                audios = [it for it in pending if _is_pure_audio(it)]
+                videos = [it for it in pending
+                          if it.get('type') != 'IMG' and not _is_pure_audio(it)]
 
-                # Видео/аудио идут по одному файлу, но кодировщик SVT-AV1 сам нагружает
-                # ВСЕ логические ядра ЦП → счётчик показывает занятые потоки ЦП. Перед
-                # видео дожидаемся ранее запущенных картинок, иначе они дрались бы за ЦП.
-                if others:
-                    if (self._img_pool is not None
-                            and self._img_pool.activeThreadCount() > 0):
-                        self._img_pool.waitForDone()
+                # Видео идёт по одному файлу, т.к. SVT-AV1 нагружает все ядра.
+                # Перед видео дожидаемся активных картинок и аудио.
+                if videos:
+                    for _pool in (self._img_pool, self._audio_pool):
+                        if _pool is not None and _pool.activeThreadCount() > 0:
+                            _pool.waitForDone()
                     self._max_threads = cpu
                     if not self._logged_cpu_msg:
                         self.log.emit("Кодирование видео/аудио: SVT-AV1.")
                         self._logged_cpu_msg = True
-                    for it in others:
+                    for it in videos:
                         if self.stop_flag:
                             break
                         if it.get('iid') in self.removed_ids:
                             continue
                         self._processed_ids.add(it.get('iid'))
                         self._process_item(it, True, start, weight=cpu)
+                    continue
+
+                if audios:
+                    if self._audio_pool is None:
+                        self._audio_pool = _api.QThreadPool()
+                        self._audio_pool.setMaxThreadCount(audio_workers)
+                        if audio_workers > 1:
+                            self.log.emit(f"Параллельная обработка аудио: до {audio_workers} задач")
+                    self._max_threads = audio_workers
+                    for itm in audios:
+                        if self.stop_flag:
+                            break
+                        if itm.get('iid') in self.removed_ids:
+                            continue
+                        self._processed_ids.add(itm.get('iid'))
+                        self._audio_pool.start(_api._AudioRunnable(self, itm, start))
+                    _api.time.sleep(0.08)
                     continue
 
                 if images:
@@ -1173,21 +1329,22 @@ class ProcessWorker(ProcessFiltersMixin, ProcessImagesMixin, ProcessProjectMixin
                     _api.time.sleep(0.08)
                     continue
 
-                # Новых задач нет. Если картинки ещё кодируются — ждём и снова
+                # Новых задач нет. Если картинки/аудио ещё кодируются — ждём и снова
                 # перечитываем очередь (вдруг доросли новые); иначе очередь пуста.
-                if (self._img_pool is not None
-                        and self._img_pool.activeThreadCount() > 0):
+                if any(_pool is not None and _pool.activeThreadCount() > 0
+                       for _pool in (self._img_pool, self._audio_pool)):
                     _api.time.sleep(0.1)
                     continue
                 break
         except Exception as e:
             self.log.emit(f"Критическая ошибка диспетчера обработки: {e}")
         finally:
-            if self._img_pool is not None:
-                try:
-                    self._img_pool.waitForDone()
-                except Exception:
-                    pass
+            for _pool in (self._img_pool, self._audio_pool):
+                if _pool is not None:
+                    try:
+                        _pool.waitForDone()
+                    except Exception:
+                        pass
             if self._meta_lama:
                 try:
                     self._meta_lama.unload()

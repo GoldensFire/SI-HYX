@@ -2,6 +2,7 @@
 """Regression checks for preserving work and excluding precise repeats."""
 import random
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import animepack as ap
@@ -220,9 +221,11 @@ def test_stopped_generation_preserves_accepted_questions(tmp_path):
     settings.validate = lambda: []
     state = {"stop": False}
     gen = ap.AnimePackGenerator(settings, should_stop=lambda: state["stop"])
-    cand = ap.SongCandidate(song={}, anime=_anime(), kind=ap.FRAME_KIND)
+    cand = ap.SongCandidate(song={}, anime=_anime(), kind=ap.FRAME_KIND,
+                            frame_name="frame_1.jpg")
     def selected():
         state["stop"] = True
+        (Path(gen.folder) / "Images" / cand.frame_file).write_bytes(b"img")
         return [cand]
     gen.select_songs = selected
     result = gen.run()

@@ -400,6 +400,7 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
         added = []
         skipped_ext = 0
         skipped_done = 0
+        last_it = None
 
         for p in expanded:
             try:
@@ -457,11 +458,13 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
                                  "Только для перекодированного видео (AV1); при копировании/аудио — «—».")
                 it.setData(0, _api.Qt.ItemDataRole.UserRole, iid)
                 # Аудио (без видеоряда) → компактная строка без места под превью.
-                if ext in _api.ALLOWED_AUDIO:
+                is_audio = ext in _api.ALLOWED_AUDIO
+                if is_audio:
                     it.setData(0, _api.ITEM_AUDIO_ROLE, True)
                 self._item_map[iid] = it
-                self.tree.scrollToItem(it)
-                self.pool.start(_api.LocalThumbnailRunnable(p, iid, self.thumb_sig))
+                last_it = it
+                if not is_audio:
+                    self.pool.start(_api.LocalThumbnailRunnable(p, iid, self.thumb_sig))
                 self._join_running_queue(iid, it)
 
                 if ft == "MEDIA":
@@ -500,6 +503,9 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
 
             except Exception as e:
                 self.main.log(f"add_paths error: {e}")
+
+        if last_it is not None:
+            self.tree.scrollToItem(last_it)
 
         if skipped_ext or skipped_done:
             reasons = []

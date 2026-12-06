@@ -334,7 +334,12 @@ def test_covers_json_is_absent_when_no_question_used_one(tmp_path):
     cand = candidate()
     cand.music_effect = "original"
     gen._get_bytes = lambda url: b"x" * 20000
-    gen.download_audio(cand)
+    def fake_cut(cmd, timeout=180):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"cut")
+        return 0, ""
+    gen._run_killable = fake_cut
+    assert gen.download_audio(cand) is True
     packed = gen.write_package([cand], str(tmp_path / "pack.siq"))
     with zipfile.ZipFile(packed) as archive:
         assert "covers.json" not in archive.namelist()

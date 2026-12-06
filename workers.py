@@ -23,7 +23,7 @@ import uuid
 from collections import deque
 from config import (
     COOKIE_PATHS, CREATE_NO_WINDOW, FFMPEG, FFMPEG7_DIR, FFPROBE, IS_WIN,
-    Image, ImageOps, QRunnable, QThread, QThreadPool, TEMP_DIR,
+    Image, ImageCms, ImageOps, QRunnable, QThread, QThreadPool, TEMP_DIR,
     USER_AGENT, cpu_thread_count, deno_available, pyqtSignal,
     subprocess_env, ytdlp_base_cmd
 )
@@ -39,7 +39,7 @@ from utils import _cookie_matches_domain, _RE_DIGITS
 from utils import escape_filter_path, get_pix_fmt, move_to_trash, overlay_chroma_format, overlay_filter_graph, probe_media
 from utils import csv_fields
 from avif_fit import (avif_encode_cmd, avif_pix_fmt, downscale_side,
-                      strip_allintra)
+                      icc_to_srgb_pil, strip_allintra)
 import re as _re_eta
 import math
 

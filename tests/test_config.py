@@ -200,7 +200,7 @@ class TestFailAndExit:
         with pytest.raises(SystemExit) as e:
             config.fail_and_exit("фатальная ошибка")
         assert e.value.code == 1
-        assert "фатальная ошибка" in capsys.readouterr().out
+        assert "фатальная ошибка" in capsys.readouterr().err
 
     def test_prints_traceback(self, capsys):
         try:

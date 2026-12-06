@@ -10,6 +10,8 @@ import utils as _api
 _PROBE_CACHE_MAX = 256
 _PROBE_CACHE: OrderedDict = OrderedDict()
 _PROBE_CACHE_LOCK = threading.Lock()
+_MEDIA_INFO_CACHE: OrderedDict = OrderedDict()
+_MEDIA_INFO_CACHE_LOCK = threading.Lock()
 
 
 def _probe_cache_key(path):
@@ -138,8 +140,16 @@ _api.fmt_bitrate_with_codec = fmt_bitrate_with_codec
 
 def get_media_info(path):
     """Возвращает (duration, bitrate_str, size, audio_bitrate_str, audio_codec).
-    Берёт данные из кэшированного probe_media (один ffprobe на файл).
+    Кэшируется по (path, mtime, size), чтобы не повторять подсчёт пакетов
+    ffprobe на длинных WebM/Opus при повторных вызовах.
     """
+    key = _probe_cache_key(path) if path else None
+    if key is not None:
+        with _MEDIA_INFO_CACHE_LOCK:
+            cached = _MEDIA_INFO_CACHE.get(key)
+            if cached is not None:
+                _MEDIA_INFO_CACHE.move_to_end(key)
+                return cached
     dur = 0.0
     size = 0
     br_str = "-"
@@ -222,7 +232,14 @@ def get_media_info(path):
                 a_br = br_str
     except Exception:
         pass
-    return dur, br_str, size, a_br, a_codec
+    result = (dur, br_str, size, a_br, a_codec)
+    if key is not None and (dur > 0 or size > 0):
+        with _MEDIA_INFO_CACHE_LOCK:
+            _MEDIA_INFO_CACHE[key] = result
+            _MEDIA_INFO_CACHE.move_to_end(key)
+            while len(_MEDIA_INFO_CACHE) > _PROBE_CACHE_MAX:
+                _MEDIA_INFO_CACHE.popitem(last=False)
+    return result
 
 get_media_info.__module__ = _api.__name__
 _api.get_media_info = get_media_info

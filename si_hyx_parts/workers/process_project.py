@@ -179,15 +179,19 @@ class ProcessProjectMixin:
         vf_list += self._build_video_filters(
             dict(sv, crop_black=False), {'dur': src.duration}, None, None,
             0.0, 0.0, speed_factor, src_fps=src.fps)
-        chains.append(f"[vout]{','.join(vf_list) or 'null'}[vfin]")
-
-        fps_args = self._fps_args(sv.get('fps', 'Исходный') or 'Исходный', None,
-                                  src_fps=src.fps)
         first = next((c for c in proj.clips if c.has_video and not c.is_image), None)
         if tonemap:
             color = list(hdr_tonemap.SDR_COLOR_ARGS)
         else:
             color = self._bt709_color_args(first.src) if first is not None else []
+        if not tonemap and color and first is not None:
+            sp = _api.ProcessWorker._bt709_setparams_vf(first.src)
+            if sp:
+                vf_list.insert(0, sp)
+        chains.append(f"[vout]{','.join(vf_list) or 'null'}[vfin]")
+
+        fps_args = self._fps_args(sv.get('fps', 'Исходный') or 'Исходный', None,
+                                  src_fps=src.fps)
         if not video_enabled:
             # Копировать нечего: кадр проекта склеен из кусков. Видео кодирует
             # кодер Монтажа, всё остальное — по настройкам «Обработки».
@@ -208,7 +212,8 @@ class ProcessProjectMixin:
         preset = max(0, min(13, sv.get('pre', 0 if is_dark else 8)))
         if is_dark:
             self.log.emit("🌑 Тёмные сцены: кодирование (AV1 10-бит, CRF)...")
-        return (fps_args + color + self._av1_encoder_args(crf, preset, pix_fmt, video_tune)
+        return (fps_args + color + self._av1_encoder_args(crf, preset, pix_fmt, video_tune,
+                                                          dark_scenes=is_dark)
                 + ["-threads", "0"])
 
     def _project_sample(self, proj, temp_files, tonemap):

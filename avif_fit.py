@@ -11,6 +11,7 @@
 # флаги кодера и стратегия подбора CQ не разъезжались между ними.
 from __future__ import annotations
 
+import io
 import math
 import os
 import subprocess
@@ -290,7 +291,24 @@ def fit_to_limit(src: str, out: str, limit_kb: int = 150, *, speed: int = 5,
     с Shikimori, а пак не должен зависеть от настроек вкладки «Обработка»."""
     tmp_files: list[str] = []
     best_tmp, best_size = None, -1
-    src_size = _dimensions(src)
+    src_in = src
+    src_size = (0, 0)
+    try:
+        from config import Image
+        if Image is not None:
+            with Image.open(src) as im:
+                src_size = im.size
+                icc = im.info.get("icc_profile")
+                if icc:
+                    im_srgb, converted = icc_to_srgb_pil(im, icc)
+                    if converted:
+                        tmp_srgb = os.path.join(TEMP_DIR, f"srgb_{uuid.uuid4().hex}.png")
+                        im_srgb.save(tmp_srgb)
+                        tmp_files.append(tmp_srgb)
+                        src_in = tmp_srgb
+    except Exception:
+        if not all(src_size):
+            src_size = _dimensions(src)
     w0, h0 = src_size
     # Предварительный даунскейл (max_side): гнать 1200×1700 постер целиком, чтобы
     # потом ужать его до полутора сотен килобайт, — это лишние пиксели, а время
@@ -307,7 +325,7 @@ def fit_to_limit(src: str, out: str, limit_kb: int = 150, *, speed: int = 5,
         vf = scale_vf or pre_vf or None
         tmp = os.path.join(TEMP_DIR, f"avif_{uuid.uuid4().hex}_{cq}.avif")
         tmp_files.append(tmp)
-        if not _run(avif_encode_cmd(src, tmp, cq, vf, False,
+        if not _run(avif_encode_cmd(src_in, tmp, cq, vf, False,
                                     avif_pix_fmt(False, chroma), speed,
                                     size=src_size if all(src_size) else None),
                     should_stop, runner):
@@ -408,6 +426,92 @@ def fit_to_limit(src: str, out: str, limit_kb: int = 150, *, speed: int = 5,
                     os.remove(tmp)
                 except OSError:
                     pass
+
+
+def icc_to_srgb_pil(im, icc_bytes: bytes | None, has_alpha: Optional[bool] = None):
+    """Переводит PIL.Image с встроенным не-sRGB ICC-профилем (Display P3,
+    Adobe RGB, CMYK и т.п.) в sRGB перед кодированием в AVIF.
+
+    FFmpeg при декодировании картинок ICC-профиль игнорирует и с -map_metadata -1
+    не переносит его в AVIF, поэтому широкоохватные фото (iPhone Display P3,
+    Adobe RGB) выглядят блёкло. Для уже-sRGB профилей быстрая проба на 5 пикселях
+    возвращает (im, False), избегая лишнего пересохранения в PNG.
+    """
+    if not (icc_bytes and im is not None):
+        return im, False
+    try:
+        from config import Image, ImageCms
+    except Exception:
+        try:
+            from PIL import Image, ImageCms
+        except Exception:
+            return im, False
+    if Image is None or ImageCms is None:
+        return im, False
+    try:
+        src_prof = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
+        srgb_prof = ImageCms.createProfile("sRGB")
+        cs = (getattr(src_prof.profile, "xcolor_space", "") or "").strip().upper()
+        intent_ns = getattr(ImageCms, "Intent", None)
+        ri = intent_ns.PERCEPTUAL if intent_ns is not None else 0
+        flags_ns = getattr(ImageCms, "Flags", None)
+        flags = getattr(flags_ns, "BLACKPOINTCOMPENSATION", 0) if flags_ns is not None else 0
+
+        if cs == "RGB" and im.mode != "CMYK":
+            probe_px = [(200, 50, 50), (50, 200, 50), (50, 50, 200),
+                        (128, 128, 128), (180, 120, 60)]
+            probe = Image.new("RGB", (len(probe_px), 1))
+            probe.putdata(probe_px)
+            tested = ImageCms.profileToProfile(
+                probe, src_prof, srgb_prof,
+                renderingIntent=ri, outputMode="RGB", flags=flags)
+            if max((abs(a - b) for a, b in zip(probe.tobytes(), tested.tobytes())),
+                   default=0) <= 1:
+                return im, False
+
+        work = im
+        if work.mode.startswith("I;16"):
+            work = work.point(lambda x: x >> 8, "L")
+        elif work.mode == "I":
+            lo, hi = work.getextrema()
+            if hi > 255:
+                scale = 255.0 / max(1, hi - lo)
+                work = work.point(lambda x, _lo=lo, _sc=scale: int((x - _lo) * _sc), "L")
+            else:
+                work = work.convert("L")
+
+        if has_alpha is None:
+            has_alpha = (
+                (work.mode == "P" and "transparency" in work.info)
+                or work.mode in ("LA", "PA", "La", "RGBa")
+                or (work.mode == "RGBA" and work.getchannel("A").getextrema()[0] < 255)
+            )
+
+        if cs == "CMYK" or work.mode == "CMYK":
+            src_im = work if work.mode == "CMYK" else work.convert("CMYK")
+            out_mode = "RGB"
+        elif cs == "GRAY":
+            if has_alpha:
+                rgba = work.convert("RGBA")
+                alpha_ch = rgba.getchannel("A")
+                rgb_out = ImageCms.profileToProfile(
+                    rgba.convert("L"), src_prof, srgb_prof,
+                    renderingIntent=ri, outputMode="RGB", flags=flags)
+                out_im = rgb_out.convert("RGBA")
+                out_im.putalpha(alpha_ch)
+                return out_im, True
+            src_im = work if work.mode == "L" else work.convert("L")
+            out_mode = "RGB"
+        else:
+            out_mode = "RGBA" if has_alpha else "RGB"
+            src_im = work if work.mode == out_mode else work.convert(out_mode)
+
+        converted = ImageCms.profileToProfile(
+            src_im, src_prof, srgb_prof,
+            renderingIntent=ri, outputMode=out_mode, flags=flags)
+        return converted, True
+    except Exception:
+        return im, False
 
 
 def _dimensions(path) -> tuple[int, int]:

@@ -20,15 +20,26 @@ class ProcessImagesMixin:
         return False
 
     @staticmethod
+    def _is_animated_pil(im) -> bool:
+        """True только для действительно анимированных форматов (GIF/APNG/WebP/…).
+        MPO (multi-picture JPEG с камер и телефонов) и ICO не считаются анимацией."""
+        if getattr(im, 'n_frames', 1) <= 1:
+            return False
+        fmt = (getattr(im, 'format', None) or '').upper()
+        if fmt in ('MPO', 'JPEG', 'JPG', 'ICO'):
+            return False
+        return bool(getattr(im, 'is_animated', True))
+
+    @staticmethod
     def _normalize_16bit_pil(im):
         """16-битный серый (I;16/I) → 8-битный L без обрезки в белый."""
         if im.mode.startswith('I;16'):
-            return im.point(lambda x: x >> 8, 'L')
+            return im.point(lambda x: x * (1 / 256)).convert('L')
         if im.mode == 'I':
             lo, hi = im.getextrema()
             if hi > 255:
                 scale = 255.0 / max(1, hi - lo)
-                return im.point(lambda x, _lo=lo, _sc=scale: int((x - _lo) * _sc), 'L')
+                return im.point(lambda x, _lo=lo, _sc=scale: (x - _lo) * _sc).convert('L')
             return im.convert('L')
         return im
 
@@ -447,7 +458,7 @@ class ProcessImagesMixin:
             return path
         try:
             with _api.Image.open(path) as src:
-                if getattr(src, 'n_frames', 1) > 1:
+                if self._is_animated_pil(src):
                     return path
                 icc = src.info.get('icc_profile')
                 orient = 1
@@ -507,6 +518,7 @@ class ProcessImagesMixin:
         # Пропускаем файлы, которые сами являются результатом предыдущей конвертации
         if _api.os.path.basename(base).endswith("_Сжатый"):
             self.log.emit(f"Пропущен уже обработанный файл: {_api.os.path.basename(path)}")
+            item['_skipped_done'] = True
             cb(100, "Пропущен")
             return path
         out_dir = self._out_dir_for(path)
@@ -537,8 +549,8 @@ class ProcessImagesMixin:
             if _api.Image:
                 try:
                     pil_opened = _api.Image.open(orig_path)
-                    n_frames = getattr(pil_opened, 'n_frames', 1)
-                    if n_frames > 1:
+                    if self._is_animated_pil(pil_opened):
+                        n_frames = getattr(pil_opened, 'n_frames', 1)
                         self.log.emit(
                             f"⚠ Анимированное изображение ({n_frames} кадров) пропущено "
                             f"(исходник не изменён): {_api.os.path.basename(orig_path)}")
@@ -580,12 +592,22 @@ class ProcessImagesMixin:
                         "libaom-av1 не доступен в вашей сборке ffmpeg — AVIF перекодирование "
                         "настроено работать ТОЛЬКО через libaom (libaom-av1).")
 
+                # Переводим не-sRGB ICC (Display P3 / Adobe RGB / CMYK) в sRGB
+                # до кодирования в AVIF: ffmpeg при декодировании профиль
+                # игнорирует и с -map_metadata -1 теряет его.
+                icc_converted = False
+                if pil_im is not None and icc:
+                    pil_srgb, icc_converted = _api.icc_to_srgb_pil(pil_im, icc, has_alpha)
+                    if icc_converted:
+                        pil_im = pil_srgb
+                        icc = None
+
                 # Пишем временный PNG только когда это реально нужно:
-                # есть EXIF-поворот, снята вотермарка или формат, который ffmpeg
-                # не читает напрямую (HEIC/HEIF/ICO). Обычные PNG/JPG/WebP/AVIF
-                # идут в ffmpeg напрямую без rot_*.png!
+                # есть EXIF-поворот, снята вотермарка, конвертирован ICC или
+                # формат, который ffmpeg не читает напрямую (HEIC/HEIF/ICO).
+                # Обычные sRGB PNG/JPG/WebP/AVIF идут в ffmpeg напрямую!
                 need_png = (pil_im is not None and (
-                    orient != 1 or bool(wm_removed)
+                    orient != 1 or bool(wm_removed) or icc_converted
                     or ext_low in ('.heic', '.heif', '.hif', '.ico')))
                 if need_png:
                     tmp_in = _api.os.path.join(_api.TEMP_DIR, f"img_in_{_api.uuid.uuid4().hex}.png")
@@ -601,10 +623,6 @@ class ProcessImagesMixin:
                     self, out_dir, sanitized, suffix, ".avif", orig_path,
                     allow_overwrite_src=ow_flag)
 
-                if orig_w * orig_h > 8500000:
-                    if aspd < 6:
-                        aspd = 6
-
                 awidth = av.get('awidth', 0) or 0
                 aheight = av.get('aheight', 0) or 0
                 vf = None
@@ -614,15 +632,14 @@ class ProcessImagesMixin:
                 elif (adim and adim > 0) and not (orig_w and orig_h):
                     vf = f"scale=if(gte(iw\\,ih)\\,{adim}\\,-2):if(gt(ih\\,iw)\\,{adim}\\,-2)"
 
+                out_w, out_h = _tgt if _tgt else (orig_w, orig_h)
+                if out_w * out_h > 8500000:
+                    if aspd < 6:
+                        aspd = 6
+
                 if has_alpha is None:
                     has_alpha = self._source_has_alpha(path)
                 pix_fmt_avif = self._avif_pix_fmt(has_alpha, av.get('chroma', '420'))
-
-                if has_alpha and _api.os.path.exists(out) and not _api._same_path(out, orig_path):
-                    try:
-                        _api.os.remove(out)
-                    except Exception:
-                        pass
 
                 tried_tmp_files = []
 
@@ -692,12 +709,6 @@ class ProcessImagesMixin:
                     size_new = _api.os.path.getsize(out_webp)
                     self.update_item_sig.emit(item['iid'], _api.human_size(size_new), "-")
                     _cleanup(tried_tmp_files)
-                    if (_api.os.path.exists(out) and not _api._same_path(out, out_webp)
-                            and not _api._same_path(out, orig_path)):
-                        try:
-                            _api.os.remove(out)
-                        except Exception:
-                            pass
                     return out_webp
 
                 limit_kb = int(av.get('limit', 0) or 0)
@@ -898,7 +909,11 @@ class ProcessImagesMixin:
                         _cleanup(tried_tmp_files)
                         raise Exception("Не удалось получить размеры изображения для downscale.")
 
-                    new_max_side = self._avif_downscale_side(orig_w, orig_h, size63_kb, limit_kb)
+                    eff_w, eff_h = _tgt if _tgt else (orig_w, orig_h)
+                    new_max_side = self._avif_downscale_side(eff_w, eff_h, size63_kb, limit_kb)
+                    eff_max = max(eff_w, eff_h)
+                    if eff_max > 16 and new_max_side >= eff_max:
+                        new_max_side = max(16, int(eff_max * 0.85))
 
                     down_attempt = 0
                     max_down_attempts = 5
@@ -938,23 +953,11 @@ class ProcessImagesMixin:
                 except _api.subprocess.CalledProcessError as e:
                     stderr_tail = e.stderr if hasattr(e, 'stderr') else ''
                     _cleanup(tried_tmp_files)
-                    if _api.os.path.exists(out) and not _api._same_path(out, orig_path):
-                        try:
-                            _api.os.remove(out)
-                            self.log.emit(f"Удалён повреждённый AVIF: {out}")
-                        except Exception:
-                            pass
                     if has_alpha and _api.Image and not self._is_cancelled(iid):
                         return _alpha_webp_fallback()
                     raise Exception(f"AVIF conversion failed: {stderr_tail[:4000]}")
                 except Exception as e:
                     _cleanup(tried_tmp_files)
-                    if _api.os.path.exists(out) and not _api._same_path(out, orig_path):
-                        try:
-                            _api.os.remove(out)
-                            self.log.emit(f"Удалён повреждённый AVIF: {out}")
-                        except Exception:
-                            pass
                     if "StoppedByUser" in str(e) or self._is_cancelled(iid):
                         raise Exception("StoppedByUser")
                     if has_alpha and _api.Image:

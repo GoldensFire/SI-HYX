@@ -178,6 +178,11 @@ except Exception:
     Image = None
     ImageOps = None
 
+try:
+    from PIL import ImageCms
+except Exception:
+    ImageCms = None
+
 
 try:
     import pillow_heif

@@ -84,19 +84,26 @@ class ProcessFiltersMixin:
             pr = _api.subprocess.run(
                 [_api.FFPROBE, "-v", "error", "-select_streams", "v:0",
                  "-show_entries",
-                 "stream=width,height:stream_tags=rotate:stream_side_data=rotation",
+                 "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
                  "-of", "json", path],
                 stdout=_api.subprocess.PIPE, stderr=_api.subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace",
                 creationflags=_api.CREATE_NO_WINDOW, timeout=30,
             )
-            streams = _api.json.loads(pr.stdout or "{}").get("streams") or []
+            probe_data = _api.json.loads(pr.stdout or "{}")
+            streams = probe_data.get("streams") or []
             if not streams:
                 return None
             st = streams[0]
             iw, ih = int(st.get("width") or 0), int(st.get("height") or 0)
             if iw <= 0 or ih <= 0:
                 return None
+            eff_dur = float(dur or 0.0)
+            if eff_dur <= 0.0:
+                try:
+                    eff_dur = float((probe_data.get("format") or {}).get("duration") or 0.0)
+                except (TypeError, ValueError):
+                    eff_dur = 0.0
             # ffmpeg декодирует с autorotate по умолчанию: при повороте на ±90°
             # кадр на выходе повёрнут, ширина и высота меняются местами. Без
             # учёта поворота reshape(n, ih, iw) ломает шаг строк и выдаёт рамку
@@ -119,63 +126,90 @@ class ProcessFiltersMixin:
             # в памяти (серый кадр = w*h байт).
             frames = max(4, min(12, cls._CROP_SAMPLE_BYTES // max(1, iw * ih)))
             win = cls._CROP_WINDOW_SEC
-            ss = start + (dur * 0.1 if dur and dur > win else 0.0)
-            fps = max(1.0, frames / win)
-            cmd = [_api.FFMPEG, "-hide_banner", "-nostdin"]
-            if ss > 0:
-                cmd += ["-ss", f"{ss:.2f}"]
-            cmd += [
-                "-i", path, "-t", f"{win:.2f}",
-                "-vf", f"fps={fps:g},format=gray",
-                "-frames:v", str(frames), "-an", "-sn",
-                "-f", "rawvideo", "-pix_fmt", "gray", "-",
-            ]
-            if stop_check is not None and stop_check():
-                return None
-            p = _api.subprocess.Popen(cmd, stdout=_api.subprocess.PIPE,
-                                      stderr=_api.subprocess.DEVNULL,
-                                      creationflags=_api.CREATE_NO_WINDOW)
-            chunks = []
-            def _read_stdout():
-                try:
-                    data = p.stdout.read()
-                    if data:
-                        chunks.append(data)
-                except Exception:
-                    pass
-            rt = _api.threading.Thread(target=_read_stdout, daemon=True)
-            rt.start()
+            # Смотрим несколько окон по всей длине ролика и объединяем рамки
+            # (максимум ярких пикселей по всем окнам): иначе ролик «20 с с
+            # полосами + 40 с во весь кадр» обрезал бы и полнокадровую часть.
+            if eff_dur > win:
+                win_dur = min(3.0, eff_dur / 5.0)
+                per_win = max(2, frames // 5)
+                windows = [
+                    (start + eff_dur * frac, win_dur, per_win)
+                    for frac in (0.10, 0.30, 0.50, 0.70, 0.90)
+                ]
+            else:
+                windows = [(start, win, frames)]
+
             deadline = _api.time.monotonic() + max(5.0, float(timeout or 60.0))
-            while True:
+            max_row = np.zeros(ih, dtype=np.int64)
+            max_col = np.zeros(iw, dtype=np.int64)
+            got_any = False
+            tol_row = max(cls._CROP_NOISE_MIN, int(iw * cls._CROP_NOISE_SHARE))
+            tol_col = max(cls._CROP_NOISE_MIN, int(ih * cls._CROP_NOISE_SHARE))
+            frame_bytes = iw * ih
+
+            for ss, win_sec, n_frames in windows:
                 if (stop_check is not None and stop_check()) or _api.time.monotonic() > deadline:
-                    try:
-                        p.kill()
-                    except Exception:
-                        pass
-                    try:
-                        p.wait(timeout=3)
-                    except Exception:
-                        pass
-                    rt.join(timeout=1.0)
                     return None
-                try:
-                    p.wait(timeout=0.25)
-                    break
-                except _api.subprocess.TimeoutExpired:
+                fps = max(1.0, n_frames / max(0.5, win_sec))
+                cmd = [_api.FFMPEG, "-hide_banner", "-nostdin"]
+                if ss > 0:
+                    cmd += ["-ss", f"{ss:.2f}"]
+                cmd += [
+                    "-i", path, "-t", f"{win_sec:.2f}",
+                    "-vf", f"fps={fps:g},format=gray",
+                    "-frames:v", str(n_frames), "-an", "-sn",
+                    "-f", "rawvideo", "-pix_fmt", "gray", "-",
+                ]
+                p = _api.subprocess.Popen(cmd, stdout=_api.subprocess.PIPE,
+                                          stderr=_api.subprocess.DEVNULL,
+                                          creationflags=_api.CREATE_NO_WINDOW)
+                chunks = []
+                def _read_stdout(proc=p, out_chunks=chunks):
+                    try:
+                        data = proc.stdout.read()
+                        if data:
+                            out_chunks.append(data)
+                    except Exception:
+                        pass
+                rt = _api.threading.Thread(target=_read_stdout, daemon=True)
+                rt.start()
+                while True:
+                    if (stop_check is not None and stop_check()) or _api.time.monotonic() > deadline:
+                        try:
+                            p.kill()
+                        except Exception:
+                            pass
+                        try:
+                            p.wait(timeout=3)
+                        except Exception:
+                            pass
+                        rt.join(timeout=1.0)
+                        return None
+                    try:
+                        p.wait(timeout=0.25)
+                        break
+                    except _api.subprocess.TimeoutExpired:
+                        continue
+                rt.join(timeout=2.0)
+                buf = b"".join(chunks)
+                n = len(buf) // frame_bytes
+                if n == 0:
                     continue
-            rt.join(timeout=2.0)
-            buf, size = b"".join(chunks), iw * ih
-            n = len(buf) // size
-            if n == 0:
+                got_any = True
+                a = np.frombuffer(buf[:n * frame_bytes], dtype=np.uint8).reshape(n, ih, iw)
+                bright = a > cls._CROP_LUMA_LIMIT
+                # Максимум по кадрам и окнам: полоса обязана быть чёрной
+                # во ВСЕХ просмотренных кадрах по всей длине видео.
+                max_row = np.maximum(max_row, bright.sum(axis=2).max(axis=0))
+                max_col = np.maximum(max_col, bright.sum(axis=1).max(axis=0))
+                # Уже нашли содержимое во весь кадр — дальше искать незачем.
+                if (int(max_row.max()) > tol_row and int(max_col.max()) > tol_col
+                        and cls._crop_from_counts(max_row, max_col, iw, ih) is None):
+                    return None
+
+            if not got_any:
                 return None
-            a = np.frombuffer(buf[:n * size], dtype=np.uint8).reshape(n, ih, iw)
-            bright = a > cls._CROP_LUMA_LIMIT
-            # Максимум по кадрам, а не сумма/среднее: полоса обязана быть чёрной
-            # во ВСЕХ просмотренных кадрах, иначе это содержимое, которое просто
-            # темнеет местами.
-            row_counts = bright.sum(axis=2).max(axis=0)
-            col_counts = bright.sum(axis=1).max(axis=0)
-            box = cls._crop_from_counts(row_counts, col_counts, iw, ih)
+            box = cls._crop_from_counts(max_row, max_col, iw, ih)
             if box is None:
                 return None
             w, h, x, y = box
@@ -213,7 +247,7 @@ class ProcessFiltersMixin:
         return (max(2, tw), max(2, th))
 
     @staticmethod
-    def _av1_encoder_args(crf, preset, pix_fmt, tune=0):
+    def _av1_encoder_args(crf, preset, pix_fmt, tune=0, dark_scenes=False):
         """Аргументы кодировщика SVT-AV1 (единственный используемый кодек).
         tune — режим тюнинга SVT-AV1, выбирается в настройках (c_tune в
         tabs.py): 0=VQ (по умолчанию), 1=PSNR, 2=SSIM, 4=MS-SSIM, 5=VMAF.
@@ -228,11 +262,17 @@ class ProcessFiltersMixin:
         сцены) — ключевые кадры ставятся ТОЛЬКО на реальных сменах сцены.
         Принудительные периодические keyframe — самая дорогая по битам часть
         потока, поэтому это даёт максимальную оптимизацию под размер файла.
+        dark_scenes=True включает параметры SVT-AV1 для тёмных сцен: матрицы
+        квантования против бандинга (enable-qm=1:qm-min=0), сдвиг QP в тенях
+        (luminance-qp-bias=20) и усиление variance boost.
         crf зажимается в SVT_CRF_MIN..SVT_CRF_MAX: 0 молча дал бы CRF 35."""
         crf = max(SVT_CRF_MIN, min(SVT_CRF_MAX, int(crf)))
+        params = f"tune={int(tune)}:keyint=-1:scd=1"
+        if dark_scenes:
+            params += ":enable-qm=1:qm-min=0:luminance-qp-bias=20:enable-variance-boost=1:variance-boost-strength=2"
         return ["-c:v", "libsvtav1", "-crf", str(crf),
                 "-preset", str(max(0, min(13, int(preset)))),
-                "-svtav1-params", f"tune={int(tune)}:keyint=-1:scd=1",
+                "-svtav1-params", params,
                 "-pix_fmt", pix_fmt]
 
     def _measure_metric(self, orig_path, enc_path, metric, ref_vf=""):
@@ -417,7 +457,8 @@ class ProcessFiltersMixin:
                 continue
 
     def _metric_crf_search(self, path, preset, pix_fmt, metric, target,
-                            vf_list, cancel_check=None, on_tick=None, tune=0):
+                            vf_list, cancel_check=None, on_tick=None, tune=0,
+                            dark_scenes=False):
         """Подбирает CRF (SVT_CRF_MIN–63) без внешних инструментов: вырезает из середины
         файла короткий (~15с) сэмпл и бинарным поиском находит максимальный
         CRF (= минимальный размер), при котором SVT-AV1 (tune — тот же
@@ -462,7 +503,8 @@ class ProcessFiltersMixin:
                 return None, "отменено"
             tmp_out = _api.os.path.join(_api.TEMP_DIR, f"metrictrial_{_api.uuid.uuid4().hex}.mkv")
             cmd = ([_api.FFMPEG, "-y", "-i", sample_path] +
-                   self._av1_encoder_args(crf, search_preset, pix_fmt, tune) + ["-an"])
+                   self._av1_encoder_args(crf, search_preset, pix_fmt, tune,
+                                          dark_scenes=dark_scenes) + ["-an"])
             if vf_list: cmd += ["-vf", ",".join(vf_list)]
             cmd += ["-threads", "0", tmp_out]
             ok = self._run_killable(cmd, cancel_check=cancel_check, on_tick=on_tick, t_start=t_start)
@@ -485,18 +527,11 @@ class ProcessFiltersMixin:
                 except Exception: pass
             return score, (None if score is not None else "не удалось измерить метрику")
 
-        # Проверка достижимости: лучший возможный случай — наименьший рабочий CRF.
-        score0, err0 = _trial(SVT_CRF_MIN)
-        if err0 is not None:
-            _cleanup_sample()
-            return None, err0
-        if score0 < target:
-            _cleanup_sample()
-            return None, (f"даже CRF {SVT_CRF_MIN} (лучшее качество) даёт {metric.upper()} ≈{score0:.2f} "
-                          f"< цели {target:.2f} — недостижимо на этом материале")
-
+        # Начинаем сразу с бинарного поиска (первая проба — CRF 32, гораздо
+        # быстрее CRF 1). Самую дорогую пробу CRF 1 запускаем только если
+        # бинарный поиск не нашёл ни одного подходящего значения.
         lo, hi = SVT_CRF_MIN, SVT_CRF_MAX
-        best_crf, best_info = SVT_CRF_MIN, f"{score0:.2f}"
+        best_crf, best_info = None, None
         tries, max_tries = 0, 5
         while lo < hi and tries < max_tries:
             mid = (lo + hi + 1) // 2
@@ -510,6 +545,16 @@ class ProcessFiltersMixin:
                 lo = mid
             else:
                 hi = mid - 1
+        if best_crf is None:
+            score0, err0 = _trial(SVT_CRF_MIN)
+            if err0 is not None:
+                _cleanup_sample()
+                return None, err0
+            if score0 < target:
+                _cleanup_sample()
+                return None, (f"даже CRF {SVT_CRF_MIN} (лучшее качество) даёт {metric.upper()} ≈{score0:.2f} "
+                              f"< цели {target:.2f} — недостижимо на этом материале")
+            best_crf, best_info = SVT_CRF_MIN, f"{score0:.2f}"
         _cleanup_sample()
         return best_crf, best_info
 
@@ -659,6 +704,24 @@ class ProcessFiltersMixin:
         if p.returncode != 0:
             stderr_tail = ''.join(buf)
             raise _api.subprocess.CalledProcessError(p.returncode, cmd, output=None, stderr=stderr_tail)
+        return ''.join(buf)
+
+    @staticmethod
+    def _parse_ebur128_lufs(stderr_text):
+        """Извлекает итоговый Integrated loudness (I: ... LUFS) из вывода
+        фильтра ebur128=framelog=quiet в stderr ffmpeg, или None."""
+        if not stderr_text:
+            return None
+        matches = _api.re.findall(
+            r'Integrated loudness:\s+I:\s+(-?\d+(?:\.\d+)?)\s+LUFS',
+            stderr_text,
+        )
+        if not matches:
+            return None
+        try:
+            return float(matches[-1])
+        except ValueError:
+            return None
 
     def _estimate_total_frames(self, src_path, speed_factor, cmd, dur_override=None,
                                src_fps=None):
@@ -810,13 +873,16 @@ class ProcessFiltersMixin:
             tp = max(-9.0, min(0.0, float(sa.get('tp', -1.5))))
             linear = _api.loudnorm_linear_opts(measured, tgt_i, lra, tp) if measured else ""
             filters.append(f"loudnorm=I={tgt_i}:LRA={lra}:TP={tp}{linear}")
+        sf = float(speed_factor) if (speed_factor and speed_factor > 0) else 1.0
         if sa.get('fade_in'):
-            fade_in_d = sa.get('fade_in_d', 1.0)
+            fade_in_d = float(sa.get('fade_in_d', 1.0)) * sf
             # st=t0: при обрезке (trim) seek не обнуляет PTS — фильтр видит
             # исходное время клипа, поэтому фейд-ин начинается от t0, а не 0.
+            # Длительность домножаем на sf, чтобы после atempo фейд на выходе
+            # длился ровно fade_in_d (как видеофейд после setpts).
             filters.append(f"afade=t=in:st={t0:.3f}:d={fade_in_d}")
         if sa.get('fade'):
-            fade_d = sa.get('fade_d', 1.0)
+            fade_d = float(sa.get('fade_d', 1.0)) * sf
             filters.append(
                 f"afade=t=out:st={max(0.0, t0 + (fade_out_dur or 0.0) - fade_d):.3f}:d={fade_d}")
         if sa.get('deg'):
@@ -858,7 +924,7 @@ class ProcessFiltersMixin:
         return f"scale={res_sel}:force_divisible_by=2"
 
     @staticmethod
-    def _af_arg(filters, trim_tail=False):
+    def _af_arg(filters, trim_tail=False, measure_lufs=False):
         """Готовая строка для ffmpeg `-af`: фильтры + фикс раскладки под libopus.
 
         OPUS_LAYOUT_FIX добавляется ВСЕГДА (в т.ч. когда своих фильтров нет) —
@@ -872,12 +938,18 @@ class ProcessFiltersMixin:
         Включать только при нормальной скорости: при смене скорости длину
         задаёт atempo, и async лишь помешал бы.
 
+        measure_lufs=True добавляет ebur128=framelog=quiet в конец цепочки,
+        чтобы получить LUFS «после» за тот же проход кодирования без отдельного
+        прогона ffmpeg (звук проходит побитово без изменений).
+
         Чистая функция (вынесена из process_media — раньше эти же две цепочки
         собирались инлайн в четырёх местах)."""
         chain = list(filters)
         if trim_tail:
             chain.append("aresample=async=1")
         chain.append(_api.OPUS_LAYOUT_FIX)
+        if measure_lufs:
+            chain.append("ebur128=framelog=quiet")
         return ",".join(chain)
 
     @staticmethod
@@ -1013,13 +1085,16 @@ class ProcessFiltersMixin:
         Элемент из Монтажа с HDR10-исходником (item['sdr_tonemap']) сперва
         сводится в SDR, как в просмотре Монтажа, — до накладок и цепочки."""
         tone = self._sdr_tonemap_vf(item)
+        pre = tone
+        if not pre and not item.get('reveal_rgb') and self._color_args(item, current_input):
+            pre = _api.ProcessWorker._bt709_setparams_vf(current_input)
         chain = ",".join(vf_list)
         rendered = [tuple(o) for o in (item.get('overlays') or [])]
         if not rendered:
-            return ",".join(c for c in (tone, chain) if c)
+            return ",".join(c for c in (pre, chain) if c)
         fmt = item.get('overlay_format') or _api.overlay_chroma_format(
             _api.get_pix_fmt(current_input))
-        return _api.overlay_filter_graph(chain, rendered, pix_fmt=fmt, pre_chain=tone)
+        return _api.overlay_filter_graph(chain, rendered, pix_fmt=fmt, pre_chain=pre)
 
     @staticmethod
     def _sdr_tonemap_vf(item):
@@ -1131,6 +1206,7 @@ class ProcessFiltersMixin:
             found_crf, info = self._metric_crf_search(
                 sample_input, preset_for_search, search_pix_fmt,
                 vmetric, target_metric, vf_list, tune=video_tune,
+                dark_scenes=(sv.get('preset_mode', 'std') == 'dark'),
                 cancel_check=lambda: item["iid"] in self.removed_ids,
                 on_tick=lambda el: cb(min(9, 2 + int(el // 3)),
                                       f"Подбор CRF под {metric_label} {target_metric:.2f} ({int(el)}с)"))

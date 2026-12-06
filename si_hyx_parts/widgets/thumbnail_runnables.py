@@ -11,9 +11,16 @@ class LocalThumbnailRunnable(_api.QRunnable):
     def run(self):
         try:
             ext = _api.Path(self.path).suffix.lower()
+            if ext in _api.ALLOWED_AUDIO:
+                return
             if ext in _api.ALLOWED_IMG and _api.Image:
                 try:
                     with _api.Image.open(self.path) as im:
+                        if (getattr(im, 'format', None) or '').upper() in ('JPEG', 'MPO'):
+                            try:
+                                im.draft('RGB', (640, 640))
+                            except Exception:
+                                pass
                         if _api.ImageOps: im = _api.ImageOps.exif_transpose(im)
                         im.thumbnail((320, 180), _api.Image.LANCZOS)
                         icon = _api.pil_to_qicon(im)
@@ -29,8 +36,8 @@ class LocalThumbnailRunnable(_api.QRunnable):
             if not _api.os.path.exists(out) or _api.os.path.getsize(out) < 100:
                 # Fallback: первый доступный кадр
                 cmd = [_api.FFMPEG, "-y", "-i", self.path, "-vframes", "1", "-vf", "scale=320:-1", "-q:v", "4", out]
-            try: _api.subprocess.run(cmd, stdout=_api.subprocess.DEVNULL, stderr=_api.subprocess.DEVNULL, creationflags=_api.CREATE_NO_WINDOW, check=False)
-            except Exception: pass
+                try: _api.subprocess.run(cmd, stdout=_api.subprocess.DEVNULL, stderr=_api.subprocess.DEVNULL, creationflags=_api.CREATE_NO_WINDOW, check=False, timeout=8)
+                except Exception: pass
             if _api.os.path.exists(out):
                 try:
                     if _api.Image:
