@@ -838,10 +838,19 @@ class TestAvifEncodeCmd:
 
     def test_plain_scale_goes_to_vf(self):
         c = self._cmd(scale_vf="scale=800:600")
-        assert c[c.index("-vf") + 1] == "scale=800:600"
+        vf = c[c.index("-vf") + 1]
+        assert vf.startswith("scale=800:600:out_color_matrix=bt709:out_range=full,")
+        assert c[c.index("-colorspace") + 1] == "bt709"
+        assert c[c.index("-color_trc") + 1] == "iec61966-2-1"
+        assert c[c.index("-color_range") + 1] == "pc"
+        c_raw = self._cmd(scale_vf="scale=800:600", tag_srgb=False)
+        assert c_raw[c_raw.index("-vf") + 1] == "scale=800:600"
 
     def test_plain_without_scale_has_no_vf(self):
-        assert "-vf" not in self._cmd()
+        c = self._cmd()
+        assert c[c.index("-vf") + 1].startswith(
+            "scale=out_color_matrix=bt709:out_range=full,")
+        assert "-vf" not in self._cmd(tag_srgb=False)
 
     def test_cpu_used_is_clamped(self):
         hi = self._cmd(aspd=99)
@@ -854,13 +863,19 @@ class TestAvifEncodeCmd:
         c = self._cmd(has_alpha=True, scale_vf="scale=800:600")
         fc = c[c.index("-filter_complex") + 1]
         assert fc.index("split") < fc.index("scale=800:600")
-        assert "alphaextract,scale=800:600[alf]" in fc
+        assert "alphaextract,scale=800:600,setparams=range=full[alf]" in fc
         assert c[c.index("-still-picture") + 1] == "1"
+        assert c[c.index("-colorspace:v:0") + 1] == "bt709"
+        assert c[c.index("-color_range:v:1") + 1] == "pc"
 
     def test_alpha_without_scale(self):
         c = self._cmd(has_alpha=True)
         fc = c[c.index("-filter_complex") + 1]
-        assert fc == "[0:v]format=yuva420p10le,split[main][a];[a]alphaextract[alf]"
+        assert fc.startswith("[0:v]format=yuva420p10le,split[c][a];")
+        assert "[a]alphaextract,setparams=range=full[alf]" in fc
+        c_raw = self._cmd(has_alpha=True, tag_srgb=False)
+        assert c_raw[c_raw.index("-filter_complex") + 1] == (
+            "[0:v]format=yuva420p10le,split[main][a];[a]alphaextract[alf]")
 
     def test_alpha_maps_both_streams_and_ignores_pix_fmt(self):
         c = self._cmd(has_alpha=True)

@@ -985,8 +985,14 @@ class PackSettings:
             return (0, 100, 0)
         if d.get("chars_only"):
             return (0, 0, 100)
-        per_f = max(1, int(d.get("mix_frames_per") or 2)) if d.get("mix_frames") else 0
-        per_c = max(1, int(d.get("mix_chars_per") or 1)) if d.get("mix_chars") else 0
+        try:
+            per_f = max(1, int(d.get("mix_frames_per") or 2)) if d.get("mix_frames") else 0
+        except (TypeError, ValueError):
+            per_f = 2 if d.get("mix_frames") else 0
+        try:
+            per_c = max(1, int(d.get("mix_chars_per") or 1)) if d.get("mix_chars") else 0
+        except (TypeError, ValueError):
+            per_c = 1 if d.get("mix_chars") else 0
         if not per_f and not per_c:
             return (100, 0, 0)
         weight = 1 + per_f + per_c
@@ -1006,8 +1012,9 @@ class PackSettings:
             if value is None:
                 continue
             if key in ("users", "saved_users"):
-                setattr(s, key, [_api.UserList.from_dict(u) for u in (value or [])
-                                 if isinstance(u, dict)])
+                if isinstance(value, (list, tuple)):
+                    setattr(s, key, [_api.UserList.from_dict(u) for u in value
+                                     if isinstance(u, dict)])
             elif key in ("composition_enabled", "title_enabled"):
                 # Список включённых родов вопросов. Читается ОТДЕЛЬНО, потому что
                 # по умолчанию здесь None: общая ветка ниже пыталась бы сделать
@@ -1015,13 +1022,16 @@ class PackSettings:
                 # применялся вовсе. Пустой список сняли ВСЁ, и это не то же самое,
                 # что «настройки без состава»: иначе после перезапуска сами собой
                 # включались «Песни».
-                setattr(s, key, [str(k) for k in (value or []) if k])
+                if isinstance(value, (list, tuple)):
+                    setattr(s, key, [str(k) for k in value if k])
             elif key == "pack_titles":
                 s.pack_titles = bool(value)
-            elif key == "exclude_siq":
-                s.exclude_siq = [str(p) for p in (value or []) if p]
+            elif key in ("exclude_siq", "exclude_exact_siq"):
+                if isinstance(value, (list, tuple)):
+                    setattr(s, key, [str(p) for p in value if p])
             elif key == "description_languages":
-                s.description_languages = [str(code) for code in (value or [])]
+                if isinstance(value, (list, tuple)):
+                    s.description_languages = [str(code) for code in value]
             elif key == "frame_effects":
                 s.frame_effects = clean_effects(value)
                 # Удалённые жалюзи не должны оставлять старый случайный
@@ -1031,7 +1041,7 @@ class PackSettings:
                 # Так же и с убранными набросками, размытием, оттенками и
                 # помехами: выбор из одних только них — это все оставшиеся.
                 elif (not s.frame_effects and isinstance(value, (list, tuple))
-                      and any(k in REMOVED_EFFECTS for k in value)):
+                      and any(isinstance(k, str) and k in REMOVED_EFFECTS for k in value)):
                     s.frame_effects = list(EFFECT_LABELS)
                 # Новые эффекты сразу попадают в сохранённый случайный набор
                 # (просьба пользователя); снятые вручную позже не вернутся.
@@ -1052,7 +1062,7 @@ class PackSettings:
                 s.entrance_effect = "random"
             elif key == "frame_effect" and value == "blinds":
                 s.frame_effect = "window"
-            elif key == "frame_effect" and value in REMOVED_EFFECTS:
+            elif key == "frame_effect" and isinstance(value, str) and value in REMOVED_EFFECTS:
                 s.frame_effect = "pixelize"
             elif key == "manga_sources":
                 from si_hyx_parts.animepack_api.manga_reader_base import clean_sources
@@ -1066,13 +1076,14 @@ class PackSettings:
                 # молча игнорируем, галочек для них больше нет.
                 continue
             elif key in ("genres_include", "genres_exclude"):
-                out = []
-                for g in (value or []):
-                    try:
-                        out.append(int(g))
-                    except (TypeError, ValueError):
-                        continue
-                setattr(s, key, out)
+                if isinstance(value, (list, tuple)):
+                    out = []
+                    for g in value:
+                        try:
+                            out.append(int(g))
+                        except (TypeError, ValueError):
+                            continue
+                    setattr(s, key, out)
             elif key in ("song_video_percent", "ost_difficulty_min", "ost_difficulty_max",
                          "song_level_min", "song_level_max",
                          "studio_level_min", "studio_level_max"):
@@ -1081,10 +1092,18 @@ class PackSettings:
                 except (TypeError, ValueError):
                     pass
             elif hasattr(s, key):
-                try:
-                    setattr(s, key, type(getattr(s, key))(value))
-                except (TypeError, ValueError):
-                    pass
+                cur = getattr(s, key)
+                if isinstance(cur, list):
+                    if isinstance(value, (list, tuple)):
+                        setattr(s, key, list(value))
+                elif isinstance(cur, dict):
+                    if isinstance(value, dict):
+                        setattr(s, key, dict(value))
+                else:
+                    try:
+                        setattr(s, key, type(cur)(value))
+                    except (TypeError, ValueError):
+                        pass
         if s.chiptune_version == "chiptune-1":
             s.chiptune_version = "chiptune-2"
         # Старые кадры с эффектами брали общий пресет роликов. Сохраняем его
@@ -1129,11 +1148,13 @@ class PackSettings:
         # Вид кавера «Живьём» убран: концертные записи не берутся вовсе. Оставить
         # его в списке значило бы отбирать по виду, которого больше не бывает, —
         # песни молча остались бы без каверов.
-        s.cover_types = [k for k in (s.cover_types or ()) if k in COVER_TYPE_LABELS]
+        s.cover_types = [k for k in (s.cover_types or ())
+                         if isinstance(k, str) and k in COVER_TYPE_LABELS]
         # Язык кавера: незнакомые ключи молча выбрасываем, режим — только один из
         # двух. Пустой список сам по себе значит «язык не отбирает», поэтому
         # проверять режим отдельно не приходится.
-        s.cover_langs = [k for k in (s.cover_langs or ()) if k in COVER_LANGUAGE_KEYS]
+        s.cover_langs = [k for k in (s.cover_langs or ())
+                         if isinstance(k, str) and k in COVER_LANGUAGE_KEYS]
         if str(s.cover_lang_mode or "") not in ("allow", "exclude"):
             s.cover_lang_mode = "allow"
         from .manga_editions import migrate, migrate_levels

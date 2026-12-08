@@ -455,7 +455,7 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
                 it.setToolTip(7, "Время, потраченное на перекодирование")
                 it.setText(8, "—")                          # Оценка XPSNR (заполняется после видео-кодирования)
                 it.setToolTip(8, "Оценка качества результата (XPSNR, дБ) — выше значит ближе к оригиналу.\n"
-                                 "Только для перекодированного видео (AV1); при копировании/аудио — «—».")
+                                 "Для перекодированного видео (AV1) и изображений AVIF; при копировании/аудио — «—».")
                 it.setData(0, _api.Qt.ItemDataRole.UserRole, iid)
                 # Аудио (без видеоряда) → компактная строка без места под превью.
                 is_audio = ext in _api.ALLOWED_AUDIO
@@ -742,11 +742,16 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
             },
             'avif': {
                 'limit': int(self.s_lim.value()) if self.ck_lim.isChecked() else 0,
+                'max_cq': (int(self.s_cq_floor.value())
+                           if (self.ck_lim.isChecked() and self.ck_cq_floor.isChecked()) else 0),
                 'adim': int(self.s_dim.value()) if self.ck_dim.isChecked() else 0,
                 'awidth': int(self.s_width.value()) if self.ck_width.isChecked() else 0,
                 'aheight': int(self.s_height.value()) if self.ck_height.isChecked() else 0,
                 'aspd': int(self.sl_aspd.value()),
                 'cq': int(self.s_cq.value()),
+                'metric': self._avif_metric_value(),
+                'target_metric': float(self.s_avif_target_metric.value()),
+                'show_metric_col': bool(getattr(self, '_show_advanced_encode', False)),
                 'overwrite_src': bool(self.ck_overwrite_src.isChecked()),
                 'gemini_wm': bool(self.ck_gemini_wm.isChecked()),
                 'fit_passes': int(self.s_passes.value()),
@@ -887,7 +892,9 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
             try: self.worker.stop()
             except Exception: pass
 
-    _RE_IMG_PASS = _api.re.compile(r"картинки (\d+)/(\d+)")
+    _RE_IMG_PASS = _api.re.compile(
+        r"(?:картинки (\d+/\d+)|(Подбор \d+/\d+|Подбор|Финал|Коррекция|Уменьшение))"
+    )
 
     def on_stat(self, iid, txt, code):
         self._queued_ids.discard(iid)
@@ -901,13 +908,13 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
                 if code != 'proc':
                     i.setText(6, txt)
                 self.tree.viewport().update()
-            # Подбор AVIF/WebP под лимит размера идёт несколькими проходами —
-            # текст вида «Конвертация картинки N/total» несёт номер прохода,
-            # который показываем рядом с временем (колонка «Время»).
+            # Подбор AVIF/WebP под лимит размера идёт несколькими проходами/фазами —
+            # «Подбор N/M», «Финал», «Коррекция», «Уменьшение» или «Конвертация
+            # картинки N/M» показываем рядом с временем (колонка «Время»).
             if code == 'proc':
                 m = self._RE_IMG_PASS.search(txt or "")
                 if m:
-                    self._item_pass[iid] = f"{m.group(1)}/{m.group(2)}"
+                    self._item_pass[iid] = m.group(1) or m.group(2)
                     self._update_elapsed_text(iid)
             # Учёт времени перекодирования (колонка «Время»):
             #   proc      → засекаем старт (единожды) и запускаем тик-таймер;

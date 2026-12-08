@@ -694,6 +694,13 @@ class UnifiedWindow(
                      "и .bak оказались повреждены.")
         tm = self.tab_media
         ty = self.tab_ytdlp
+        self._loading_settings = True
+        try:
+            self._apply_loaded_settings(s, tm, ty)
+        finally:
+            self._loading_settings = False
+
+    def _apply_loaded_settings(self, s, tm, ty):
         self._server_enabled = bool(s.get("server_enabled", False))
         self._wheel_changes_values = bool(s.get("wheel_changes_values", False))
         self._video_hw_decode = bool(s.get("video_hw_decode", True))
@@ -790,7 +797,7 @@ class UnifiedWindow(
             tm.s_pre.setValue(v.get("pre", 2))
             _api.combo_set_value(tm.c_res, v.get("res", "1280x720"))
             tm.c_fps.setCurrentText(v.get("fps", "Исходный (max 30)"))
-            tm._set_preset_mode(v.get("preset_mode", "std"))
+            tm._set_preset_mode(v.get("preset_mode", "std"), save=False)
             tm._set_tune_value(v.get("tune", 0))
             try:
                 metric_saved = v.get("metric", "none")
@@ -825,8 +832,7 @@ class UnifiedWindow(
                 ty.out.setText(saved_outdir)
             ty.c_q.setCurrentText(y.get("quality", ty.c_q.currentText()))
             ty.c_c.setCurrentText(y.get("merge", ty.c_c.currentText()))
-            ty.c_s.setCurrentText(y.get("sub_lang", ty.c_s.currentText()))
-            ty.c_a.setCurrentText(y.get("audio", ty.c_a.currentText()))
+            ty.set_saved_lang_prefs(y.get("sub_lang", ""), y.get("audio", ""))
             ty.chk_k.setChecked(y.get("force_kf", ty.chk_k.isChecked()))
             saved_cookie = _app_paths.rebind_config_file(y.get("cookie_path", "") or "")
             if saved_cookie and _app_paths.path_drive_exists(saved_cookie):
@@ -843,6 +849,8 @@ class UnifiedWindow(
             tm.s_lim.setValue(av.get("limit", tm.s_lim.value()))
             tm.ck_lim.setChecked(av.get("limit_on", True))
             tm.s_lim.setEnabled(tm.ck_lim.isChecked())
+            tm.s_cq_floor.setValue(av.get("max_cq", tm.s_cq_floor.value()))
+            tm.ck_cq_floor.setChecked(bool(av.get("max_cq_on", False)))
             tm.s_dim.setValue(av.get("adim", tm.s_dim.value()))
             tm.ck_dim.setChecked(av.get("adim_on", False))
             tm.s_dim.setEnabled(tm.ck_dim.isChecked())
@@ -854,6 +862,14 @@ class UnifiedWindow(
             tm.s_height.setEnabled(tm.ck_height.isChecked())
             tm.sl_aspd.setValue(av.get("aspd", tm.sl_aspd.value()))
             tm.s_cq.setValue(av.get("cq", tm.s_cq.value()))
+            try:
+                tm.ck_avif_metric_xpsnr.setChecked(av.get("metric", "none") == "xpsnr")
+                if "target_metric" in av:
+                    tm.s_avif_target_metric.setValue(int(float(av.get("target_metric", 42.0))))
+            except Exception:
+                pass
+            if hasattr(tm, "_sync_avif_limit_controls"):
+                tm._sync_avif_limit_controls()
             tm.s_passes.setValue(av.get("fit_passes", 4))
             try: tm.c_priority.setCurrentText(s.get("priority", "Обычный"))
             except Exception: pass

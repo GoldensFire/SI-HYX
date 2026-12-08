@@ -527,7 +527,7 @@ class ProcessImagesMixin:
         ow_flag = (bool(item['_overwrite_src']) if '_overwrite_src' in item
                    else bool(av.get('overwrite_src')))
         adim = av.get('adim', 0) or 0
-        aspd = av.get('aspd', 0)
+        aspd = int(av['aspd']) if av.get('aspd') is not None else 4
         raw_name = _api.os.path.basename(base)
         sanitized = self._sanitize_name(raw_name)
         if sanitized != raw_name:
@@ -602,6 +602,9 @@ class ProcessImagesMixin:
                         pil_im = pil_srgb
                         icc = None
 
+                awidth = av.get('awidth', 0) or 0
+                aheight = av.get('aheight', 0) or 0
+
                 # Пишем временный PNG только когда это реально нужно:
                 # есть EXIF-поворот, снята вотермарка, конвертирован ICC или
                 # формат, который ffmpeg не читает напрямую (HEIC/HEIF/ICO).
@@ -609,37 +612,56 @@ class ProcessImagesMixin:
                 need_png = (pil_im is not None and (
                     orient != 1 or bool(wm_removed) or icc_converted
                     or ext_low in ('.heic', '.heif', '.hif', '.ico')))
-                if need_png:
-                    tmp_in = _api.os.path.join(_api.TEMP_DIR, f"img_in_{_api.uuid.uuid4().hex}.png")
-                    pil_im.save(tmp_in, **({'icc_profile': icc} if icc else {}))
-                    tmp_files.append(tmp_in)
-                    path = tmp_in
-                elif not orig_w:
+                if not need_png and not orig_w:
                     path, rot_tmp, orig_w, orig_h = self._avif_prepare_input(path)
                     if rot_tmp:
                         tmp_files.append(rot_tmp)
+
+                _tgt = self._target_dims(orig_w, orig_h, adim, awidth, aheight)
+                out_w, out_h = _tgt if _tgt else (orig_w, orig_h)
+                vf = None
+                if need_png:
+                    pil_save = (pil_im.resize(_tgt, _api.Image.LANCZOS)
+                                if _tgt else pil_im)
+                    tmp_in = _api.os.path.join(_api.TEMP_DIR, f"img_in_{_api.uuid.uuid4().hex}.png")
+                    save_kw = {'compress_level': 1}
+                    if icc:
+                        save_kw['icc_profile'] = icc
+                    pil_save.save(tmp_in, format="PNG", **save_kw)
+                    tmp_files.append(tmp_in)
+                    path = tmp_in
+                elif _tgt:
+                    vf = f"scale={_tgt[0]}:{_tgt[1]}"
+                elif (adim and adim > 0) and not (orig_w and orig_h):
+                    vf = f"scale=if(gte(iw\\,ih)\\,{adim}\\,-2):if(gt(ih\\,iw)\\,{adim}\\,-2)"
 
                 out = _api._reserve_out_path(
                     self, out_dir, sanitized, suffix, ".avif", orig_path,
                     allow_overwrite_src=ow_flag)
 
-                awidth = av.get('awidth', 0) or 0
-                aheight = av.get('aheight', 0) or 0
-                vf = None
-                _tgt = self._target_dims(orig_w, orig_h, adim, awidth, aheight)
-                if _tgt:
-                    vf = f"scale={_tgt[0]}:{_tgt[1]}"
-                elif (adim and adim > 0) and not (orig_w and orig_h):
-                    vf = f"scale=if(gte(iw\\,ih)\\,{adim}\\,-2):if(gt(ih\\,iw)\\,{adim}\\,-2)"
-
-                out_w, out_h = _tgt if _tgt else (orig_w, orig_h)
-                if out_w * out_h > 8500000:
+                px_out = out_w * out_h
+                if px_out > 16_000_000:
                     if aspd < 6:
+                        self.log.emit(
+                            f"Очень большое изображение ({out_w}×{out_h}, "
+                            f"{px_out / 1_000_000:.1f} Мп) → "
+                            f"скорость AVIF повышена с {aspd} до 6")
                         aspd = 6
+                elif px_out > 8_500_000:
+                    if aspd < 4:
+                        self.log.emit(
+                            f"Большое изображение ({out_w}×{out_h}, "
+                            f"{px_out / 1_000_000:.1f} Мп) → "
+                            f"скорость AVIF повышена с {aspd} до 4")
+                        aspd = 4
 
                 if has_alpha is None:
                     has_alpha = self._source_has_alpha(path)
-                pix_fmt_avif = self._avif_pix_fmt(has_alpha, av.get('chroma', '420'))
+                chroma = av.get('chroma', '420')
+                pix_fmt_avif = self._avif_pix_fmt(has_alpha, chroma)
+                tag_srgb = (True if (need_png or icc_converted)
+                            else _api.is_sdr_srgb_source(path))
+                color_converted = False
 
                 tried_tmp_files = []
 
@@ -712,36 +734,139 @@ class ProcessImagesMixin:
                     return out_webp
 
                 limit_kb = int(av.get('limit', 0) or 0)
+                avif_metric = str(av.get('metric') or 'none').lower()
+                avif_target_metric = float(av.get('target_metric', 42.0) or 42.0)
+                max_cq_floor = int(av.get('max_cq', 0) or 0)
+                show_metric_col = bool(
+                    av.get('show_metric_col')
+                    or (self.settings.get('video') or {}).get('show_metric_col'))
                 if has_alpha:
                     self.log.emit("Альфа-канал обнаружен → AVIF с прозрачностью (alphaextract, libaom-av1, tune=IQ)")
                 else:
                     self.log.emit("AVIF: libaom-av1, tune=IQ, 10-бит")
 
+                _AVIF_SEARCH_SPEED_FLOOR = 6
                 _limit_on = bool(limit_kb and limit_kb > 0)
-                total_passes = max(1, min(8, int(av.get('fit_passes', 4)))) if _limit_on else 1
-                pass_state = {'n': 0}
+                _xpsnr_on = (not _limit_on) and (avif_metric == 'xpsnr')
+                max_iterations = max(1, min(8, int(av.get('fit_passes', 4))))
+                search_aspd = max(aspd, _AVIF_SEARCH_SPEED_FLOOR)
+                use_fast_search = (
+                    (_limit_on and (search_aspd > aspd) and (max_iterations >= 2))
+                    or (_xpsnr_on and (search_aspd > aspd))
+                )
+
+                # При крупном исходнике (> 4 Мп) с ресайзом и многопроходным подбором
+                # (под лимит или под XPSNR, без альфы) однократно готовим
+                # пре-масштабированный .y4m: последующие проходы libaom не тратят
+                # время на повторный декод исходника и swscale.
+                if (not need_png and not has_alpha and _tgt is not None
+                        and vf is not None
+                        and ((_limit_on and max_iterations >= 2) or _xpsnr_on)
+                        and orig_w * orig_h > 4_000_000
+                        and out_w * out_h <= 16_000_000):
+                    self._check_cancelled(iid)
+                    y4m_tmp = _api.os.path.join(
+                        _api.TEMP_DIR, f"avif_pre_{_api.uuid.uuid4().hex}.y4m")
+                    tmp_files.append(y4m_tmp)
+                    if tag_srgb:
+                        y4m_vf = (
+                            f"{vf}:out_color_matrix=bt709:out_range=full,"
+                            "setparams=color_primaries=bt709:color_trc=iec61966-2-1"
+                            ":colorspace=bt709:range=full"
+                            if (vf.startswith("scale=") and "," not in vf)
+                            else f"{vf},scale=out_color_matrix=bt709:out_range=full,"
+                                 "setparams=color_primaries=bt709:color_trc=iec61966-2-1"
+                                 ":colorspace=bt709:range=full"
+                        )
+                    else:
+                        y4m_vf = vf
+                    y4m_cmd = [
+                        _api.FFMPEG, "-y", "-i", path,
+                        "-vf", y4m_vf, "-frames:v", "1",
+                        "-pix_fmt", pix_fmt_avif,
+                        "-strict", "-1", "-f", "yuv4mpegpipe", y4m_tmp,
+                    ]
+                    try:
+                        self.run_ffmpeg_capture(
+                            y4m_cmd, 1, lambda _p, _l=None: None,
+                            cancel_check=lambda: item["iid"] in self.removed_ids)
+                        if (_api.os.path.exists(y4m_tmp)
+                                and _api.os.path.getsize(y4m_tmp) > 0):
+                            path = y4m_tmp
+                            vf = None
+                            color_converted = tag_srgb
+                    except Exception as e:
+                        if "StoppedByUser" in str(e) or self._is_cancelled(iid):
+                            raise Exception("StoppedByUser")
+                        try:
+                            if _api.os.path.exists(y4m_tmp):
+                                _api.os.remove(y4m_tmp)
+                        except Exception:
+                            pass
+
+                phase_state = {'phase': 'single', 'cur': 1, 'tot': 1, 'max_pct': 0}
+
+                def _phase_label():
+                    ph = phase_state['phase']
+                    if ph == 'search':
+                        tot = phase_state['tot']
+                        return f"Подбор {phase_state['cur']}/{tot}" if tot > 1 else "Подбор"
+                    if ph == 'final':
+                        return "Финал"
+                    if ph == 'correct':
+                        return "Коррекция"
+                    if ph == 'downscale':
+                        return "Уменьшение"
+                    return "Конвертация картинки"
 
                 def _pass_cb(pct, _label=None):
-                    total = total_passes
-                    nn = min(pass_state['n'], total) or 1
-                    overall = int(((nn - 1) + pct / 100.0) / total * 100) if total > 0 else pct
-                    overall = max(0, min(100, overall))
-                    if total > 1:
-                        cb(overall, f"Конвертация картинки {nn}/{total}")
+                    ph = phase_state['phase']
+                    p = max(0.0, min(100.0, float(pct or 0)))
+                    if ph == 'single':
+                        overall = int(p)
+                    elif ph == 'search':
+                        span = 55.0 if use_fast_search else 95.0
+                        tot = max(1, phase_state['tot'])
+                        raw = ((phase_state['cur'] - 1) + p / 100.0) / tot * span
+                        overall = max(phase_state['max_pct'], min(99, int(raw)))
+                    elif ph == 'final':
+                        raw = 55.0 + p * 0.40
+                        overall = max(phase_state['max_pct'], min(99, int(raw)))
+                    elif ph == 'correct':
+                        raw = 95.0 + p * 0.04
+                        overall = max(phase_state['max_pct'], min(99, int(raw)))
+                    elif ph == 'downscale':
+                        tot = max(1, phase_state['tot'])
+                        raw = 80.0 + ((phase_state['cur'] - 1) + p / 100.0) / tot * 18.0
+                        overall = max(phase_state['max_pct'], min(99, int(raw)))
                     else:
-                        cb(overall, "Конвертация картинки")
+                        overall = max(phase_state['max_pct'], min(99, int(p)))
+                    phase_state['max_pct'] = overall
+                    cb(overall, _phase_label())
+
+                def _on_phase(phase, cur, tot):
+                    phase_state['phase'] = phase
+                    phase_state['cur'] = max(1, int(cur))
+                    phase_state['tot'] = max(1, int(tot))
+                    _pass_cb(0)
 
                 aom_threads = getattr(self, '_img_aom_threads', 0)
 
-                def _encode_to(tmp_out, crf_val, vf_override=None):
+                def _encode_to(tmp_out, crf_val, vf_override=None, speed_override=None,
+                               size_override=None, alpha_crf=None):
                     self._check_cancelled(iid)
-                    pass_state['n'] += 1
+                    spd_use = aspd if speed_override is None else speed_override
+                    eff_size = (size_override if size_override is not None
+                                else ((out_w, out_h) if (out_w and out_h) else None))
                     cmd = self._avif_encode_cmd(
                         path, tmp_out, crf_val,
                         vf_override if vf_override is not None else vf,
-                        has_alpha, pix_fmt_avif, aspd,
-                        size=(orig_w, orig_h) if (orig_w and orig_h) else None,
-                        threads=aom_threads)
+                        has_alpha, pix_fmt_avif, spd_use,
+                        size=eff_size,
+                        threads=aom_threads,
+                        alpha_crf=alpha_crf,
+                        tag_srgb=tag_srgb,
+                        color_converted=color_converted)
                     orig_size = _api.os.path.getsize(path) if _api.os.path.exists(path) else 1
                     est_seconds = max(1, int(orig_size / 400_000))
 
@@ -771,10 +896,87 @@ class ProcessImagesMixin:
                         return False, err2 or err
                     return False, err
 
+                def _measure_out_xpsnr(enc_path):
+                    return _api.measure_avif_xpsnr(
+                        path, enc_path, ref_vf=vf or "",
+                        tag_srgb=tag_srgb, color_converted=color_converted)
+
                 if not limit_kb or limit_kb <= 0:
+                    if _xpsnr_on:
+                        try:
+                            def _probe_x(crf_val, run_speed):
+                                t = _api.os.path.join(
+                                    _api.TEMP_DIR,
+                                    f"avif_{_api.uuid.uuid4().hex}_{crf_val}.avif")
+                                tried_tmp_files.append(t)
+                                ok, err = _encode_to(t, crf_val, speed_override=run_speed)
+                                if not ok:
+                                    if _api.os.path.exists(t):
+                                        try:
+                                            _api.os.remove(t)
+                                        except Exception:
+                                            pass
+                                    raise Exception(f"AVIF conversion failed: {err}")
+                                return t, max(1, _api.os.path.getsize(t))
+
+                            def _discard_x(t):
+                                try:
+                                    if _api.os.path.exists(t):
+                                        _api.os.remove(t)
+                                    if t in tried_tmp_files:
+                                        tried_tmp_files.remove(t)
+                                except Exception:
+                                    pass
+
+                            res_x = _api.search_cq_for_xpsnr(
+                                _probe_x, _measure_out_xpsnr, avif_target_metric,
+                                speed=aspd, passes=6,
+                                search_speed_floor=_AVIF_SEARCH_SPEED_FLOOR,
+                                should_stop=lambda: self._is_cancelled(iid),
+                                on_phase=_on_phase, discard_fn=_discard_x,
+                            )
+                            self._check_cancelled(iid)
+                            if res_x.tmp_path and _api.os.path.exists(res_x.tmp_path):
+                                self._commit_output_file(res_x.tmp_path, out)
+                                size_new = _api.os.path.getsize(out)
+                                _cleanup(tried_tmp_files)
+                                probes_str = (
+                                    f"{res_x.fast_probes}+{res_x.slow_probes}"
+                                    if res_x.used_fast_search else str(res_x.slow_probes))
+                                dim_str = f", {out_w}×{out_h}" if (out_w and out_h) else ""
+                                sc_str = (f"{res_x.achieved_xpsnr:.2f}"
+                                          if res_x.achieved_xpsnr is not None else "—")
+                                pref = "" if res_x.target_met else "⚠ "
+                                self.log.emit(
+                                    f"{pref}AVIF {_api.os.path.basename(out)}: "
+                                    f"{size_new / 1024:.1f} КБ "
+                                    f"(CQ={res_x.chosen_cq}, XPSNR={sc_str} дБ / "
+                                    f"цель {avif_target_metric:.0f} дБ, "
+                                    f"скорость={res_x.used_speed}{dim_str}, "
+                                    f"пробы: {probes_str})")
+                                self.xpsnr_sig.emit(item['iid'], res_x.achieved_xpsnr)
+                                self.update_item_sig.emit(
+                                    item['iid'], _api.human_size(size_new), "-")
+                                return out
+                            _cleanup(tried_tmp_files)
+                            self.log.emit(
+                                "⚠ Не удалось подобрать CQ AVIF по XPSNR — "
+                                f"использую ручной CQ={int(av.get('cq', 30))}")
+                        except Exception as e:
+                            _cleanup(tried_tmp_files)
+                            if "StoppedByUser" in str(e) or self._is_cancelled(iid):
+                                raise Exception("StoppedByUser")
+                            if has_alpha and _api.Image:
+                                return _alpha_webp_fallback()
+                            self.log.emit(
+                                f"⚠ Подбор AVIF по XPSNR не удался ({e}) — "
+                                f"использую ручной CQ={int(av.get('cq', 30))}")
+                        phase_state.update({'phase': 'single', 'cur': 1, 'tot': 1, 'max_pct': 0})
+
+                    cq_fixed = int(av.get('cq', 30))
                     tmp = _api.os.path.join(_api.TEMP_DIR, f"avif_{_api.uuid.uuid4().hex}.avif")
                     try:
-                        ok, err = _encode_to(tmp, int(av.get('cq', 30)))
+                        ok, err = _encode_to(tmp, cq_fixed)
                         if not ok:
                             if _api.os.path.exists(tmp):
                                 try:
@@ -787,6 +989,12 @@ class ProcessImagesMixin:
                             raise Exception(f"AVIF conversion failed: {err}")
                         self._commit_output_file(tmp, out)
                         size_new = _api.os.path.getsize(out)
+                        dim_str = f", {out_w}×{out_h}" if (out_w and out_h) else ""
+                        self.log.emit(
+                            f"AVIF {_api.os.path.basename(out)}: {size_new / 1024:.1f} КБ "
+                            f"(CQ={cq_fixed}, скорость={aspd}{dim_str})")
+                        if show_metric_col:
+                            self.xpsnr_sig.emit(item['iid'], _measure_out_xpsnr(out))
                         self.update_item_sig.emit(item['iid'], _api.human_size(size_new), "-")
                         return out
                     finally:
@@ -797,18 +1005,19 @@ class ProcessImagesMixin:
                                 pass
                         _cleanup(tried_tmp_files)
 
-                best_tmp = None
-                best_size_kb = -1
-                size63_kb = None
+                limit_bytes = int(limit_kb) * 1024
 
                 try:
-                    iterations = 0
-                    max_iterations = max(1, min(8, int(av.get('fit_passes', 4))))
-
-                    def _probe(crf_val):
-                        t = _api.os.path.join(_api.TEMP_DIR, f"avif_{_api.uuid.uuid4().hex}_{crf_val}.avif")
+                    def _probe(crf_val, run_speed, scale_vf=None,
+                               size_override=None, alpha_crf=None):
+                        t = _api.os.path.join(
+                            _api.TEMP_DIR, f"avif_{_api.uuid.uuid4().hex}_{crf_val}.avif")
                         tried_tmp_files.append(t)
-                        ok, err = _encode_to(t, crf_val)
+                        ok, err = _encode_to(
+                            t, crf_val, vf_override=scale_vf,
+                            speed_override=run_speed,
+                            size_override=size_override,
+                            alpha_crf=alpha_crf)
                         if not ok:
                             if _api.os.path.exists(t):
                                 try:
@@ -816,136 +1025,59 @@ class ProcessImagesMixin:
                                 except Exception:
                                     pass
                             raise Exception(f"AVIF conversion failed: {err}")
-                        return t, max(1, _api.os.path.getsize(t) // 1024)
+                        return t, max(1, _api.os.path.getsize(t))
 
                     def _discard(t):
                         try:
                             if _api.os.path.exists(t):
                                 _api.os.remove(t)
+                            if t in tried_tmp_files:
                                 tried_tmp_files.remove(t)
                         except Exception:
                             pass
 
-                    def _consider(t, s):
-                        nonlocal best_tmp, best_size_kb
-                        if s > best_size_kb:
-                            if best_tmp and best_tmp != t and _api.os.path.exists(best_tmp):
-                                try:
-                                    _api.os.remove(best_tmp)
-                                except Exception:
-                                    pass
-                            best_tmp, best_size_kb = t, s
-                        else:
-                            _discard(t)
+                    res = _api.search_cq_for_limit(
+                        _probe, limit_bytes,
+                        out_w=out_w, out_h=out_h,
+                        speed=aspd, passes=max_iterations,
+                        chroma=chroma, has_alpha=bool(has_alpha),
+                        search_speed_floor=_AVIF_SEARCH_SPEED_FLOOR,
+                        allow_downscale=True,
+                        max_cq_before_downscale=(
+                            max_cq_floor if 0 < max_cq_floor < 63 else None),
+                        should_stop=lambda: self._is_cancelled(iid),
+                        on_phase=_on_phase,
+                        discard_fn=_discard,
+                    )
+                    self._check_cancelled(iid)
 
-                    tmp0, size0_kb = _probe(0)
-                    iterations += 1
-                    if size0_kb <= limit_kb:
-                        _consider(tmp0, size0_kb)
-                    else:
-                        bad_crf, bad_size = 0, size0_kb
-                        good_crf, good_size = None, None
-                        if iterations < max_iterations:
-                            t63, s63 = _probe(63)
-                            iterations += 1
-                            size63_kb = s63
-                            if s63 <= limit_kb:
-                                good_crf, good_size = 63, s63
-                                _consider(t63, s63)
-                            else:
-                                _discard(t63)
-                                bad_crf, bad_size = 63, s63
-
-                        if good_crf is not None:
-                            _TARGET_BIAS = 0.9
-                            while good_crf - bad_crf > 1 and iterations < max_iterations:
-                                if bad_size == good_size:
-                                    mid = (bad_crf + good_crf) // 2
-                                else:
-                                    lt = _api.math.log(max(1, limit_kb * _TARGET_BIAS))
-                                    lo, hi = _api.math.log(bad_size), _api.math.log(good_size)
-                                    frac = max(0.0, min(1.0, (lo - lt) / (lo - hi)))
-                                    mid = int(round(bad_crf + frac * (good_crf - bad_crf)))
-                                    mid = max(bad_crf + 1, min(good_crf - 1, mid))
-                                t, s = _probe(mid)
-                                iterations += 1
-                                if s <= limit_kb:
-                                    good_crf, good_size = mid, s
-                                    _consider(t, s)
-                                else:
-                                    _discard(t)
-                                    bad_crf, bad_size = mid, s
-
-                    if best_tmp and _api.os.path.exists(best_tmp):
-                        self._commit_output_file(best_tmp, out)
+                    if res.tmp_path and _api.os.path.exists(res.tmp_path):
+                        self._commit_output_file(res.tmp_path, out)
                         size_new = _api.os.path.getsize(out)
                         _cleanup(tried_tmp_files)
+                        probes_str = (f"{res.fast_probes}+{res.slow_probes}"
+                                      if res.used_fast_search else str(res.slow_probes))
+                        alpha_note = ", альфа ослаблена" if res.alpha_relaxed else ""
+                        if res.downscaled_dims:
+                            dw, dh = res.downscaled_dims
+                            reason_note = (
+                                f", порог CQ≤{max_cq_floor}"
+                                if res.downscale_reason == "quality_floor" else "")
+                            self.log.emit(
+                                f"⚠ AVIF {_api.os.path.basename(out)}: {size_new / 1024:.1f}/{limit_kb} КБ "
+                                f"(CQ={res.chosen_cq}, скорость={res.used_speed}, "
+                                f"уменьшено {out_w}×{out_h} → {dw}×{dh}{reason_note}{alpha_note}, "
+                                f"пробы: {probes_str})")
+                        else:
+                            dim_str = f", {out_w}×{out_h}" if (out_w and out_h) else ""
+                            self.log.emit(
+                                f"AVIF {_api.os.path.basename(out)}: {size_new / 1024:.1f}/{limit_kb} КБ "
+                                f"(CQ={res.chosen_cq}, скорость={res.used_speed}{dim_str}"
+                                f"{alpha_note}, пробы: {probes_str})")
+                        if show_metric_col:
+                            self.xpsnr_sig.emit(item['iid'], _measure_out_xpsnr(out))
                         self.update_item_sig.emit(item['iid'], _api.human_size(size_new), "-")
                         return out
-
-                    if not orig_w or not orig_h:
-                        try:
-                            if _api.Image:
-                                with _api.Image.open(path) as im:
-                                    orig_w, orig_h = im.size
-                        except Exception:
-                            pass
-
-                    if size63_kb is None:
-                        t63, size63_kb = _probe(63)
-                        if size63_kb <= limit_kb:
-                            _consider(t63, size63_kb)
-                        else:
-                            _discard(t63)
-
-                    if best_tmp and _api.os.path.exists(best_tmp):
-                        self._commit_output_file(best_tmp, out)
-                        size_new = _api.os.path.getsize(out)
-                        _cleanup(tried_tmp_files)
-                        self.update_item_sig.emit(item['iid'], _api.human_size(size_new), "-")
-                        return out
-
-                    if not orig_w or not orig_h:
-                        _cleanup(tried_tmp_files)
-                        raise Exception("Не удалось получить размеры изображения для downscale.")
-
-                    eff_w, eff_h = _tgt if _tgt else (orig_w, orig_h)
-                    new_max_side = self._avif_downscale_side(eff_w, eff_h, size63_kb, limit_kb)
-                    eff_max = max(eff_w, eff_h)
-                    if eff_max > 16 and new_max_side >= eff_max:
-                        new_max_side = max(16, int(eff_max * 0.85))
-
-                    down_attempt = 0
-                    max_down_attempts = 5
-                    current_side = new_max_side
-                    while down_attempt < max_down_attempts:
-                        vf_down = f"scale=if(gte(iw\\,ih)\\,{current_side}\\,-2):if(gt(ih\\,iw)\\,{current_side}\\,-2)"
-                        tmp_down = _api.os.path.join(_api.TEMP_DIR, f"avif_{_api.uuid.uuid4().hex}_down{down_attempt}.avif")
-                        tried_tmp_files.append(tmp_down)
-                        ok, err = _encode_to(tmp_down, 63, vf_override=vf_down)
-                        if not ok:
-                            if _api.os.path.exists(tmp_down):
-                                try:
-                                    _api.os.remove(tmp_down)
-                                except Exception:
-                                    pass
-                            raise Exception(f"AVIF conversion failed during downscale attempt: {err}")
-                        size_kb = max(1, _api.os.path.getsize(tmp_down) // 1024)
-                        if size_kb <= limit_kb:
-                            self._commit_output_file(tmp_down, out)
-                            size_new = _api.os.path.getsize(out)
-                            _cleanup(tried_tmp_files)
-                            self.update_item_sig.emit(item['iid'], _api.human_size(size_new), "-")
-                            return out
-                        else:
-                            try:
-                                if _api.os.path.exists(tmp_down):
-                                    _api.os.remove(tmp_down)
-                                    tried_tmp_files.remove(tmp_down)
-                            except Exception:
-                                pass
-                            current_side = max(16, int(current_side * 0.85))
-                            down_attempt += 1
 
                     _cleanup(tried_tmp_files)
                     raise Exception("Не удалось достичь указанного лимита AVIF.")

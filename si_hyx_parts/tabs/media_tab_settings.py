@@ -223,25 +223,83 @@ class MediaTabSettingsMixin:
         self.s_passes.setEnabled(self.ck_lim.isChecked())
         favi.addRow(hpass)
 
+        # ── Порог качества перед уменьшением разрешения (AVIF, опционально) ───
+        hcqf = _api.QHBoxLayout()
+        self.ck_cq_floor = _api.QCheckBox("Уменьшать при CQ >")
+        self.ck_cq_floor.setChecked(False)
+        self.s_cq_floor = _api.QSpinBox()
+        self.s_cq_floor.setRange(20, 62); self.s_cq_floor.setValue(52)
+        self.s_cq_floor.setMaximumWidth(75)
+        hcqf.addWidget(self.ck_cq_floor); hcqf.addWidget(self.s_cq_floor)
+        hcqf.addWidget(_api.info_badge(
+            "Порог качества перед уменьшением разрешения (AVIF). Если на исходном "
+            "разрешении для лимита КБ требуется CQ выше указанного, картинка "
+            "автоматически уменьшается, чтобы сохранить резкость (CQ ≤ порога) "
+            "вместо «мыла» на CQ=63. По умолчанию выключено."))
+        hcqf.addStretch()
+        favi.addRow(hcqf)
+
         # ── CQ-level: фиксированное качество AVIF (используется, когда лимит
         # размера выше выключен — при включённом лимите качество подбирается
-        # автоматически бинарным поиском независимо от этого значения, поэтому
-        # при включённом «Сжать до» поле визуально отключается) ─────────────
+        # автоматически поиском независимо от этого значения, поэтому при
+        # включённом «Сжать до» поле визуально отключается) ──────────────────
         self.s_cq = _api.QSpinBox()
         self.s_cq.setRange(0, 63); self.s_cq.setValue(30)
         self.s_cq.setMaximumWidth(80)
         self._lbl_cq = _api.label_with_info(
             "--cq-level:",
             "Уровень качества AVIF (libaom-av1, CQ-level: 0 — максимальное качество, 63 — максимальное сжатие). "
-            "Применяется только когда выключен лимит «Сжать до» — при включённом лимите качество подбирается "
-            "автоматически под нужный размер файла.")
+            "Применяется, когда выключен лимит «Сжать до» (при включённой метрике XPSNR служит резервным значением).")
         favi.addRow(self._lbl_cq, self.s_cq)
-        # При включённом лимите размера CQ-level не участвует в кодировании —
-        # отключаем визуально (темнее), чтобы не создавать видимость выбора.
-        self.ck_lim.toggled.connect(lambda on: self.s_cq.setEnabled(not on))
-        self.ck_lim.toggled.connect(lambda on: self._lbl_cq.setEnabled(not on))
-        self.s_cq.setEnabled(not self.ck_lim.isChecked())
-        self._lbl_cq.setEnabled(not self.ck_lim.isChecked())
+
+        # ── Метрика AVIF: Выкл (ручной CQ) / XPSNR (авто-подбор CQ без лимита) ─
+        self.ck_avif_metric_xpsnr = _api.QCheckBox("XPSNR")
+        self.ck_avif_metric_xpsnr.setChecked(False)
+        self.s_avif_target_metric = _api.QSlider(_api.Qt.Orientation.Horizontal)
+        self.s_avif_target_metric.setRange(20, 58); self.s_avif_target_metric.setValue(42)
+        self.s_avif_target_metric.setSingleStep(1); self.s_avif_target_metric.setPageStep(1)
+        self.s_avif_target_metric.setMaximumWidth(140)
+        self.lbl_avif_target_metric = _api.QLabel("42 дБ")
+        self.lbl_avif_target_metric.setMinimumWidth(55)
+
+        def _on_avif_target_changed(v):
+            self.lbl_avif_target_metric.setText(f"{v} дБ")
+            try: self.main._save_settings_soon()
+            except Exception: pass
+        self.s_avif_target_metric.valueChanged.connect(_on_avif_target_changed)
+
+        avif_metric_h = _api.QHBoxLayout()
+        avif_metric_h.addWidget(self.ck_avif_metric_xpsnr)
+        avif_metric_h.addWidget(self.s_avif_target_metric)
+        avif_metric_h.addWidget(self.lbl_avif_target_metric)
+        self._badge_avif_metric = _api.info_badge(
+            "Подбор CQ AVIF под целевое качество XPSNR в дБ (работает, когда выключен лимит «Сжать до»).\n"
+            "Выше — ближе к оригиналу и крупнее файл (обычно 40–46 дБ). "
+            "Ручной --cq-level выше остаётся резервным значением, если подбор не удался.")
+        avif_metric_h.addWidget(self._badge_avif_metric)
+        avif_metric_h.addStretch()
+        self._lbl_avif_metric = _api.label_with_info(
+            "Метрика:",
+            "Выкл — ручной --cq-level (по умолчанию). XPSNR — автоматический подбор CQ AVIF под целевое качество в дБ (без лимита КБ).")
+        favi.addRow(self._lbl_avif_metric, avif_metric_h)
+
+        def _sync_avif_limit_controls(*_args):
+            lim_on = self.ck_lim.isChecked()
+            self.ck_cq_floor.setEnabled(lim_on)
+            self.s_cq_floor.setEnabled(lim_on and self.ck_cq_floor.isChecked())
+            self.s_cq.setEnabled(not lim_on)
+            self._lbl_cq.setEnabled(not lim_on)
+            self.ck_avif_metric_xpsnr.setEnabled(not lim_on)
+            self._lbl_avif_metric.setEnabled(not lim_on)
+            xpsnr_active = (not lim_on) and self.ck_avif_metric_xpsnr.isChecked()
+            self.s_avif_target_metric.setEnabled(xpsnr_active)
+            self.lbl_avif_target_metric.setEnabled(xpsnr_active)
+
+        self._sync_avif_limit_controls = _sync_avif_limit_controls
+        self.ck_lim.toggled.connect(_sync_avif_limit_controls)
+        self.ck_cq_floor.toggled.connect(_sync_avif_limit_controls)
+        self.ck_avif_metric_xpsnr.toggled.connect(_sync_avif_limit_controls)
+        _sync_avif_limit_controls()
 
         # ── Лимит разрешения ─────────────────────────────────────────────────
         hdim = _api.QHBoxLayout()
@@ -282,13 +340,13 @@ class MediaTabSettingsMixin:
         self.ck_height.toggled.connect(self.s_height.setEnabled)
         favi.addRow(hhei)
 
-        self.sl_aspd = _api._JumpSlider(_api.Qt.Orientation.Horizontal); self.sl_aspd.setRange(0, 8); self.sl_aspd.setValue(2)
+        self.sl_aspd = _api._JumpSlider(_api.Qt.Orientation.Horizontal); self.sl_aspd.setRange(0, 8); self.sl_aspd.setValue(4)
         # Перезаписывать ИСХОДНИК: результат сохраняется под именем оригинала
         # (без суффикса «_Сжатый»), а сам исходный файл удаляется. По умолчанию
         # ВЫКЛ — операция необратима (оригинал не восстановить).
         self.ck_overwrite_src = _api.QCheckBox("Перезаписывать исходник")
         self.ck_overwrite_src.setChecked(False)
-        favi.addRow(_api.label_with_info("Скорость:", "левее — медленнее и компактнее файл, правее — быстрее, но больше"), self.sl_aspd)
+        favi.addRow(_api.label_with_info("Скорость:", "левее — медленнее и компактнее файл, правее — быстрее, но больше (0–2 архив, 4 баланс по умолчанию, 6–8 быстро)"), self.sl_aspd)
         favi.addRow(_api.row_with_info(self.ck_overwrite_src, "ОПАСНО: удаляет исходное изображение и оставляет только сжатую версию (с именем оригинала, без «_Сжатый»). Оригинал не восстановить. По умолчанию выключено."))
         self.ck_gemini_wm = _api.QCheckBox("Убирать вотермарки Gemini и Meta AI")
         self.ck_gemini_wm.setChecked(True)
@@ -305,7 +363,11 @@ class MediaTabSettingsMixin:
         self._adv_encode_widgets_fv = [self.c_tune, self.ck_metric_xpsnr,
                                         self.s_target_metric, self.lbl_target_metric,
                                         self._badge_metric]
-        self._adv_encode_widgets_favi = [self.s_cq, self._lbl_cq]
+        self._adv_encode_widgets_favi = [
+            self.s_cq, self._lbl_cq,
+            self.ck_avif_metric_xpsnr, self.s_avif_target_metric,
+            self.lbl_avif_target_metric, self._badge_avif_metric,
+        ]
         self._show_advanced_encode = False
         self.chk_enable_video.toggled.connect(lambda _c: self._apply_advanced_encode_visibility())
         self._apply_advanced_encode_visibility()
@@ -387,19 +449,24 @@ class MediaTabSettingsMixin:
             if _b.minimumWidth() < _bold_w:
                 _b.setMinimumWidth(_bold_w)
 
-    def _set_preset_mode(self, mode):
+    def _set_preset_mode(self, mode, save: bool = True):
         """Переключает профиль кодирования без изменения preset и битрейта аудио."""
         is_dark = (mode == "dark")
         self.btn_mode_std.blockSignals(True);  self.btn_mode_dark.blockSignals(True)
         self.btn_mode_std.setChecked(not is_dark); self.btn_mode_dark.setChecked(is_dark)
         self.btn_mode_std.blockSignals(False); self.btn_mode_dark.blockSignals(False)
-        try: self.main._save_settings_now()
-        except Exception: pass
+        if save:
+            try: self.main._save_settings_now()
+            except Exception: pass
 
     def _video_metric_value(self):
         """'none' | 'xpsnr' — цель авто-подбора CRF (_metric_crf_search
         в workers.py). 'none' — ручной CRF без подбора."""
         return 'xpsnr' if self.ck_metric_xpsnr.isChecked() else 'none'
+
+    def _avif_metric_value(self):
+        """'none' | 'xpsnr' — цель авто-подбора CQ для AVIF (без лимита КБ)."""
+        return 'xpsnr' if self.ck_avif_metric_xpsnr.isChecked() else 'none'
 
     @staticmethod
     def _set_form_row_visible(form, widgets, visible):

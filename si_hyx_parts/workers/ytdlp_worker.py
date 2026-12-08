@@ -19,7 +19,7 @@ from .vk_direct import (
 )
 from si_hyx_parts.workers.download_network import terminal_ffmpeg_error
 from si_hyx_parts.workers.download_validation import positive_seconds
-from si_hyx_parts.workers.download_result import verified_download
+from si_hyx_parts.workers.download_result import probe_download, verified_download
 
 
 class YtdlpWorker(_api.QThread):
@@ -315,7 +315,8 @@ class YtdlpWorker(_api.QThread):
         end = int(end_s) if end_s else None
         if end is not None and end <= start:
             end = None
-        tag = f" [{start}s-{end}s]" if (start or end) else ""
+        e_tag = f"{end}s" if end is not None else "end"
+        tag = f" [{start}s-{e_tag}]" if (start or end) else ""
         ext = "m4a" if is_audio_only else "mp4"
         out_path = _api.os.path.join(out_dir, f"{title}{tag}.{ext}")
         # ffmpeg пишет напрямую в конечный файл — при обрыве/СТОПе остался бы
@@ -425,6 +426,90 @@ class YtdlpWorker(_api.QThread):
             raise Exception(f"не удалось сохранить файл: {e}")
         return out_path
 
+    def _postprocess_cdn_file(self, src_path: str, out_dir: str, iid: str,
+                              is_audio_only: bool, start_s, end_s, force_kf: bool) -> str:
+        """Обрезает и/или извлекает аудио из скачанного CDN-файла через ffmpeg."""
+        from pathlib import Path
+        from filenames import unique_path
+
+        start = max(0, int(start_s or 0))
+        end = int(end_s) if (end_s and int(end_s) > start) else None
+        has_range = bool((start and start > 0) or end)
+        if not is_audio_only and not has_range:
+            return src_path
+
+        base_name, src_ext = _api.os.path.splitext(_api.os.path.basename(src_path))
+        e_tag = f"{end}s" if end is not None else "end"
+        tag = f" [{start}s-{e_tag}]" if has_range else ""
+        out_ext = ".m4a" if is_audio_only else (src_ext or ".mp4")
+        out_path = str(unique_path(Path(out_dir) / f"{base_name}{tag}{out_ext}"))
+        root, suffix = _api.os.path.splitext(out_path)
+        tmp_path = f"{root}.part{suffix}"
+
+        self.progress_sig.emit(iid, 99.0, "Обработка CDN…")
+
+        def _build_cmd(reencode_audio: bool = False) -> list:
+            cmd = [_api.FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
+            if start and not (force_kf and not is_audio_only):
+                cmd += ["-ss", str(start)]
+            cmd += ["-i", src_path]
+            if start and force_kf and not is_audio_only:
+                cmd += ["-ss", str(start)]
+            if end is not None:
+                cmd += ["-t", str(end - start)]
+            if is_audio_only:
+                if reencode_audio:
+                    cmd += ["-vn", "-c:a", "aac", "-b:a", "192k", tmp_path]
+                else:
+                    cmd += ["-vn", "-c:a", "copy", tmp_path]
+            elif force_kf and has_range:
+                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp_path]
+            else:
+                cmd += ["-c", "copy", "-movflags", "+faststart", tmp_path]
+            return cmd
+
+        def _run_ffmpeg(cmd: list):
+            if not self.is_running:
+                raise RuntimeError("Загрузка остановлена пользователем")
+            self._proc = _api.subprocess.Popen(
+                cmd, stdout=_api.subprocess.PIPE, stderr=_api.subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+                creationflags=_api.CREATE_NO_WINDOW, env=_api.subprocess_env())
+            process_guard.assign_to_job(self._proc)
+            if not self.is_running:
+                stop_process(self._proc)
+            _out, err = self._proc.communicate()
+            return self._proc.returncode, (err or "").strip()
+
+        try:
+            rc, err = _run_ffmpeg(_build_cmd(reencode_audio=False))
+            if rc != 0 and is_audio_only and self.is_running:
+                if _api.os.path.exists(tmp_path):
+                    try:
+                        _api.os.remove(tmp_path)
+                    except OSError:
+                        pass
+                rc, err = _run_ffmpeg(_build_cmd(reencode_audio=True))
+            if not self.is_running:
+                raise RuntimeError("Загрузка остановлена пользователем")
+            if rc != 0 or not _api.os.path.isfile(tmp_path) or _api.os.path.getsize(tmp_path) <= 0:
+                raise RuntimeError(err or f"ffmpeg завершился с кодом {rc}")
+            _api.os.replace(tmp_path, out_path)
+            if _api.os.path.abspath(src_path) != _api.os.path.abspath(out_path):
+                try:
+                    _api.os.remove(src_path)
+                except OSError:
+                    pass
+            return out_path
+        except Exception:
+            if _api.os.path.exists(tmp_path):
+                try:
+                    _api.os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
     def run(self):
         iid = self.c.get('iid', '')
         self._iid = iid
@@ -439,16 +524,33 @@ class YtdlpWorker(_api.QThread):
             if not _api.re.match(r'^https?://\S+', raw_url, _api.re.I):
                 raise Exception("Некорректный URL: поддерживаются только ссылки http:// и https://")
 
+            out_dir = _api.os.path.abspath(
+                (self.c.get('outdir') or '').strip() or _api.default_download_dir()
+            )
+            self._out_dir = out_dir
+            is_audio_only = bool(self.c.get('audio_only', False))
+
             # Прямые CDN-ссылки (Instagram fbcdn.net и др.) — по RAW URL, до clean_url
             if _api.is_direct_cdn_video(raw_url):
-                out_dir = self.c.get('outdir', '.') or '.'
+                start_s = self.c.get('start_s')
+                end_s = self.c.get('end_s')
+                source_duration = self.c.get('source_duration')
+                if source_duration and end_s and end_s >= source_duration:
+                    end_s = None
+                    self.c['end_s'] = None
                 self.log_sig.emit("Определена прямая CDN-ссылка, скачиваю без yt-dlp...")
                 self.progress_sig.emit(iid, 1.0, "Загрузка CDN...")
                 out_path = _api.download_cdn_direct(
                     raw_url, out_dir, log_fn=self.log_sig.emit,
                     progress_fn=lambda pct, msg: self.progress_sig.emit(iid, pct, msg),
                     is_running=lambda: self.is_running)
-                media_summary = self._media_info_summary(out_path)
+                out_path = self._postprocess_cdn_file(
+                    out_path, out_dir, iid, is_audio_only,
+                    start_s, end_s, bool(self.c.get('force_kf', False)))
+                self._expected_audio = True if is_audio_only else None
+                media_summary = probe_download(self, out_path, is_audio_only)
+                if not self.is_running:
+                    raise RuntimeError("Загрузка остановлена пользователем")
                 self.progress_sig.emit(iid, 100.0, "Готово")
                 self.finished_sig.emit(iid, "Готово", "", out_path, media_summary)
                 return
@@ -460,8 +562,6 @@ class YtdlpWorker(_api.QThread):
             url = _api.clean_url(raw_url)
             if url != raw_url: self.log_sig.emit(f"Ссылка очищена: {raw_url} -> {url}")
 
-            out_dir = self.c.get('outdir', '.') or '.'
-            is_audio_only = self.c.get('audio_only', False)
             merge = self.c.get('merge') or 'mp4'
             proxy = (self.c.get('proxy') or '').strip()
 
@@ -537,7 +637,7 @@ class YtdlpWorker(_api.QThread):
             start_s = self.c.get('start_s')
             end_s = self.c.get('end_s')
             source_duration = self.c.get('source_duration')
-            if source_duration and not start_s and end_s and end_s >= source_duration:
+            if source_duration and end_s and end_s >= source_duration:
                 end_s = None
                 self.c['end_s'] = None
             if start_s is not None or end_s is not None:
@@ -848,6 +948,20 @@ class YtdlpWorker(_api.QThread):
                     cmd, _TIKTOK_UA, _TIKTOK_EXTRA_HEADERS)
                 rc, out_fullpath, clean_res_str, tail = self._exec_ytdlp(
                     cmd_fallback, iid, is_audio_only)
+
+            # Если clean_url срезал query-параметры (например ?token=...) и сервер
+            # ответил 401/403 — повторяем с исходной ссылкой.
+            if (self.is_running and url != raw_url and not kodik
+                    and not _resolved()
+                    and _api.re.search(
+                        r"HTTP Error 40[13]|\b40[13]\b|Forbidden|Unauthorized",
+                        " ".join(tail), _api.re.I)):
+                self.log_sig.emit(
+                    "HTTP 401/403 на очищенной ссылке — повтор с исходной ссылкой (с параметрами)…")
+                url = raw_url
+                cmd = list(cmd[:-1]) + [raw_url]
+                rc, out_fullpath, clean_res_str, tail = self._exec_ytdlp(
+                    cmd, iid, is_audio_only)
 
             # Ошибка проверки TLS-сертификата: повторяем с --no-check-certificate
             # ТОЛЬКО если пользователь явно включил опцию в настройках, и ОБЯЗАТЕЛЬНО

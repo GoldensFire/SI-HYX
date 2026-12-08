@@ -1319,18 +1319,21 @@ class UnifiedWindowSettingsMixin:
                 },
                 'ytdlp': {
                     'outdir': _app_paths.encode_portable_path(ty.out.text()), 'quality': ty.c_q.currentText(), 'merge': ty.c_c.currentText(),
-                    'sub_lang': ty.c_s.currentText(), 'audio': ty.c_a.currentText(), 'force_kf': bool(ty.chk_k.isChecked()),
+                    'sub_lang': ty.saved_sub_lang(), 'audio': ty.saved_audio_lang(), 'force_kf': bool(ty.chk_k.isChecked()),
                     'cookie_path': _app_paths.encode_portable_path(ty.cookie_edit.text().strip()),
                     'proxy': ty.proxy_edit.text().strip(),
                     'allow_insecure_tls': bool(getattr(self, '_ytdlp_allow_insecure_tls', False)),
                 },
                 'avif': {
                     'limit': int(tm.s_lim.value()), 'limit_on': bool(tm.ck_lim.isChecked()),
+                    'max_cq': int(tm.s_cq_floor.value()), 'max_cq_on': bool(tm.ck_cq_floor.isChecked()),
                     'adim': int(tm.s_dim.value()), 'adim_on': bool(tm.ck_dim.isChecked()),
                     'awidth': int(tm.s_width.value()), 'awidth_on': bool(tm.ck_width.isChecked()),
                     'aheight': int(tm.s_height.value()), 'aheight_on': bool(tm.ck_height.isChecked()),
                     'aspd': int(tm.sl_aspd.value()),
                     'cq': int(tm.s_cq.value()),
+                    'metric': tm._avif_metric_value(),
+                    'target_metric': float(tm.s_avif_target_metric.value()),
                     'overwrite_src': bool(tm.ck_overwrite_src.isChecked()) if hasattr(tm, 'ck_overwrite_src') else False,
                     'gemini_wm': bool(tm.ck_gemini_wm.isChecked()),
                     'fit_passes': int(tm.s_passes.value()),
@@ -1396,6 +1399,8 @@ class UnifiedWindowSettingsMixin:
             pass
 
     def _save_settings_now(self, sync: bool = False):
+        if getattr(self, "_loading_settings", False):
+            return False
         if getattr(self, "_settings_readonly", False):
             # Настройки не прочитались при старте — см. _load_settings.
             self.log("save settings: настройки не прочитались при запуске — "
@@ -1441,6 +1446,8 @@ class UnifiedWindowSettingsMixin:
         перезаписей settings.json подряд — лишняя нагрузка на диск и лишние окна
         для сбоя ровно в момент подмены файла. Выход из программы и явные
         действия по-прежнему зовут _save_settings_now напрямую."""
+        if getattr(self, "_loading_settings", False):
+            return
         try:
             self._save_timer.start(400)
         except Exception:
@@ -1462,7 +1469,8 @@ class UnifiedWindowSettingsMixin:
                 tm.ck_norm, tm.ck_fade, tm.ck_fade_in, tm.ck_deg, tm.ck_u8,
                 tm.chk_enable_video, tm.btn_mode_dark,
                 tm.ck_overwrite_src, tm.ck_gemini_wm,
-                tm.ck_lim, tm.ck_dim, tm.ck_width, tm.ck_height,
+                tm.ck_lim, tm.ck_cq_floor, tm.ck_avif_metric_xpsnr,
+                tm.ck_dim, tm.ck_width, tm.ck_height,
                 tm.ck_vfade_in, tm.ck_vfade_out, tm.ck_crop_black,
                 ty.chk_k,
             ]
@@ -1471,7 +1479,7 @@ class UnifiedWindowSettingsMixin:
                 tm.s_tgt, tm.s_lra, tm.s_tp, tm.s_fade, tm.s_fade_in,
                 tm.s_hz, tm.s_lp, tm.s_hp, tm.s_deg_gain,
                 tm.s_spd, tm.s_crf, tm.s_pre,
-                tm.s_lim, tm.s_dim, tm.s_width, tm.s_height, tm.sl_aspd, tm.s_cq, tm.s_passes,
+                tm.s_lim, tm.s_cq_floor, tm.s_dim, tm.s_width, tm.s_height, tm.sl_aspd, tm.s_cq, tm.s_passes,
                 tm.s_vfade_in, tm.s_vfade_out,
             ]
             # Виджеты с сигналом currentTextChanged (QComboBox)

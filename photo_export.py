@@ -66,11 +66,14 @@ def process_settings_from_saved(saved: dict) -> dict:
     return {
         "avif": {
             "limit": _on("limit", 100),
+            "max_cq": _on("max_cq", 52) if _on("limit", 100) else 0,
             "adim": _on("adim"),
             "awidth": _on("awidth"),
             "aheight": _on("aheight"),
-            "aspd": int(av.get("aspd", 2) or 0),
+            "aspd": int(av["aspd"]) if av.get("aspd") is not None else 4,
             "cq": int(av.get("cq", 30) or 0),
+            "metric": str(av.get("metric") or "none"),
+            "target_metric": float(av.get("target_metric", 42.0) or 42.0),
             "overwrite_src": False,
             "gemini_wm": bool(av.get("gemini_wm", True)),
             "fit_passes": int(av.get("fit_passes", 4) or 4),
@@ -101,8 +104,9 @@ def apply_overrides(settings: dict, overrides: dict | None) -> dict:
     gemini_wm). Неизвестные ключи — ошибка, чтобы опечатка не терялась."""
     out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (settings or {}).items()}
     av = out.setdefault("avif", {})
-    known = {"img_fmt", "limit", "cq", "adim", "awidth", "aheight", "aspd",
-             "fit_passes", "chroma", "gemini_wm"}
+    known = {"img_fmt", "limit", "max_cq", "cq", "metric", "target_metric",
+             "adim", "awidth", "aheight", "aspd", "fit_passes", "chroma",
+             "gemini_wm"}
     for key, value in (overrides or {}).items():
         if key not in known:
             raise ValueError(f"неизвестная настройка картинки: {key} "

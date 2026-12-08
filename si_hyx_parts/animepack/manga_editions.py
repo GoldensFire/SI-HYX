@@ -48,7 +48,8 @@ def _shares(pct_manhwa, pct_manhua, flags) -> dict:
 
 
 def migrate(settings, source) -> None:
-    old = source.get("manga_kinds") or {}
+    raw_old = source.get("manga_kinds")
+    old = raw_old if isinstance(raw_old, dict) else {}
     settings.manga_kinds = {k: bool(settings.manga_kinds.get(k)) for k in SUPPORTED}
     if (not any(settings.manga_kinds.values())
             and any(old.get(k) for k in ("light_novel", "novel"))):

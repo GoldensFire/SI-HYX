@@ -69,8 +69,10 @@ class UserList:
 
     @classmethod
     def from_dict(cls, d: dict) -> '_api.UserList':
-        d = d or {}
-        st = [s for s in (d.get("statuses") or []) if s in _api.LIST_STATUSES]
+        d = d if isinstance(d, dict) else {}
+        raw_st = d.get("statuses")
+        st = ([s for s in raw_st if isinstance(s, str) and s in _api.LIST_STATUSES]
+              if isinstance(raw_st, (list, tuple)) else [])
         target = str(d.get("target") or "anime")
         try:
             share = max(0, min(100, int(d.get("share") or 0)))

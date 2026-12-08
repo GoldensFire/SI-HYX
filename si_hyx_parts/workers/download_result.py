@@ -128,7 +128,9 @@ def verified_download(worker, cmd, iid, audio_only, result):
         else:
             if not path or not _api.os.path.isfile(path):
                 finder = getattr(worker, "_find_recent_output", None)
-                out_dir = (worker.c.get("outdir") or ".") if hasattr(worker, "c") else "."
+                out_dir = (getattr(worker, "_out_dir", "")
+                           or ((worker.c.get("outdir") or "").strip() if hasattr(worker, "c") else "")
+                           or _api.default_download_dir())
                 if callable(finder):
                     recent = finder(out_dir)
                     if recent and _api.os.path.isfile(recent):

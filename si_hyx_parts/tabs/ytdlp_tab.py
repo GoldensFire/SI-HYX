@@ -33,6 +33,8 @@ class YtdlpTab(_api.QWidget):
         self._source_url = ""
         self._timing_url = ""
         self._url_start_s = None    # тайминг из ?t=/&t= ссылки (None — не задан)
+        self._pref_sub_lang = ""    # сохранённый/выбранный язык субтитров до прихода метаданных
+        self._pref_audio_lang = ""  # сохранённый/выбранный язык аудио до прихода метаданных
         self.setup_ui()
         self.kodik_info_sig.connect(self._populate_kodik)
         self.kodik_err_sig.connect(self._on_kodik_error)
@@ -161,6 +163,8 @@ class YtdlpTab(_api.QWidget):
         # когда видео ещё не добавлено или других дорожек у него нет.
         self.c_s = _api.QComboBox()
         self.c_a = _api.QComboBox()
+        self.c_s.currentTextChanged.connect(self._on_sub_lang_changed)
+        self.c_a.currentTextChanged.connect(self._on_audio_lang_changed)
         # компактные комбобоксы опций — чтобы ряд Кач./Конт. не распирал панель
         self.c_q.setMaximumWidth(96); self.c_c.setMaximumWidth(72)
         self.c_s.setMaximumWidth(84); self.c_a.setMaximumWidth(120)
@@ -190,6 +194,7 @@ class YtdlpTab(_api.QWidget):
         for s in self.ts:
             s.setRange(0,59); s.setButtonSymbols(_api.QAbstractSpinBox.ButtonSymbols.NoButtons); s.setFixedWidth(34)
             s.valueChanged.connect(self._spin_to_sliders)
+            s.editingFinished.connect(self._finalize_spin_timings)
         start_box.addWidget(_api.QLabel("С:"))
         for w in self.ts: start_box.addWidget(w)
 
@@ -198,6 +203,7 @@ class YtdlpTab(_api.QWidget):
         for s in self.te:
             s.setRange(0,59); s.setButtonSymbols(_api.QAbstractSpinBox.ButtonSymbols.NoButtons); s.setFixedWidth(34)
             s.valueChanged.connect(self._spin_to_sliders)
+            s.editingFinished.connect(self._finalize_spin_timings)
         end_box.addWidget(_api.QLabel("По:"))
         for w in self.te: end_box.addWidget(w)
 
@@ -267,7 +273,7 @@ class YtdlpTab(_api.QWidget):
         b_clr = _api._icon_btn("Очистить", 'fa5s.trash'); b_clr.clicked.connect(self.clear_all)
         hb.addWidget(b_del); hb.addWidget(b_clr); hb.addStretch(); left.addLayout(hb)
 
-    def _spin_to_sliders(self):
+    def _spin_to_sliders(self, _value=None, *, clamp_boxes=False):
         try:
             self._user_edited_timings = True
             raw_start = self.ts[0].value()*3600 + self.ts[1].value()*60 + self.ts[2].value()
@@ -275,7 +281,7 @@ class YtdlpTab(_api.QWidget):
             max_start = max(self.slider_start.maximum(), 1)
             max_end = max(self.slider_end.maximum(), 1)
             start_s = max(0, min(raw_start, max_start))
-            if start_s != raw_start:
+            if clamp_boxes and start_s != raw_start:
                 self._fill_time_boxes(start_s, self.ts)
             if raw_end == 0:
                 # 00:00:00 в «По:» означает «до конца видео» — ставим ползунок в конец
@@ -284,13 +290,16 @@ class YtdlpTab(_api.QWidget):
                 end_s = max(0, min(raw_end, max_end))
                 if end_s < start_s:
                     end_s = start_s
-                if end_s != raw_end:
+                if clamp_boxes and end_s != raw_end:
                     self._fill_time_boxes(end_s, self.te)
                 end_slider = end_s
             self.slider_start.blockSignals(True); self.slider_end.blockSignals(True)
             self.slider_start.setValue(start_s); self.slider_end.setValue(end_slider)
             self.slider_start.blockSignals(False); self.slider_end.blockSignals(False)
         except Exception: pass
+
+    def _finalize_spin_timings(self):
+        self._spin_to_sliders(clamp_boxes=True)
 
     def _add_duration(self, seconds):
         """Ставит ползунок «По» на +seconds от текущего ползунка «С»
@@ -484,12 +493,35 @@ class YtdlpTab(_api.QWidget):
             self._populate_lang_combos(sub_langs or [], audio_langs or [])
         except Exception: pass
 
+    def _on_sub_lang_changed(self, text: str):
+        if text:
+            self._pref_sub_lang = text
+
+    def _on_audio_lang_changed(self, text: str):
+        if text:
+            self._pref_audio_lang = text
+
+    def set_saved_lang_prefs(self, sub_lang: str = "", audio_lang: str = ""):
+        """Запоминает сохранённые языки субтитров и аудио, даже пока списки пусты."""
+        self._pref_sub_lang = (sub_lang or "").strip()
+        self._pref_audio_lang = (audio_lang or "").strip()
+        if self._pref_sub_lang and self.c_s.findText(self._pref_sub_lang) >= 0:
+            self.c_s.setCurrentText(self._pref_sub_lang)
+        if self._pref_audio_lang and self.c_a.findText(self._pref_audio_lang) >= 0:
+            self.c_a.setCurrentText(self._pref_audio_lang)
+
+    def saved_sub_lang(self) -> str:
+        return self.c_s.currentText() or self._pref_sub_lang
+
+    def saved_audio_lang(self) -> str:
+        return self.c_a.currentText() or self._pref_audio_lang
+
     def _populate_lang_combos(self, sub_langs, audio_langs):
         """Заполняет «Суб.» и «Язык» реально доступными дорожками видео.
         Субтитры показываем, только если они есть; «Язык» — только если у видео
         больше одной аудиодорожки (иначе выбирать нечего → список пуст)."""
         # Субтитры
-        cur_s = self.c_s.currentText()
+        cur_s = self.c_s.currentText() or self._pref_sub_lang
         self.c_s.blockSignals(True); self.c_s.clear()
         if sub_langs:
             items = ["Выкл", "all"] + list(sub_langs)
@@ -498,7 +530,7 @@ class YtdlpTab(_api.QWidget):
                 self.c_s.setCurrentText(cur_s)
         self.c_s.blockSignals(False)
         # Язык (аудиодорожка)
-        cur_a = self.c_a.currentText()
+        cur_a = self.c_a.currentText() or self._pref_audio_lang
         self.c_a.blockSignals(True); self.c_a.clear()
         if len(audio_langs) > 1:
             items = ["Original"] + list(audio_langs)
@@ -717,8 +749,8 @@ class YtdlpTab(_api.QWidget):
 
             quality_key = self.c_q.currentText() if hasattr(self, 'c_q') else '1080p'
             merge_fmt = (self.c_c.currentText() if hasattr(self, 'c_c') else 'mp4') or 'mp4'
-            sub_lang = (self.c_s.currentText() if hasattr(self, 'c_s') else '') or 'Выкл'
-            audio_lang = (self.c_a.currentText() if hasattr(self, 'c_a') else '') or 'Original'
+            sub_lang = (self.saved_sub_lang() if hasattr(self, 'c_s') else '') or 'Выкл'
+            audio_lang = (self.saved_audio_lang() if hasattr(self, 'c_a') else '') or 'Original'
             force_kf = bool(self.chk_k.isChecked()) if hasattr(self, 'chk_k') else False
             config = {
                 'iid': iid, 'url': url,
@@ -807,13 +839,14 @@ class YtdlpTab(_api.QWidget):
             start = None
         if end and start and end <= start:
             end = None
-        if not start and duration and end and end >= duration:
+        if duration and end and end >= duration:
             end = None
+        outdir = self.out.text().strip() or _api.default_download_dir()
         kodik_match = (self._kodik_populated_url == url)
         return {
             'iid': iid, 'url': url, 'fmt': _api.FORMAT_OPTIONS.get(self.c_q.currentText(), 'best'),
-            'outdir': self.out.text(), 'merge': self.c_c.currentText(), 'sub_lang': self.c_s.currentText(),
-            'audio': self.c_a.currentText(), 'force_kf': self.chk_k.isChecked(),
+            'outdir': outdir, 'merge': self.c_c.currentText(), 'sub_lang': self.saved_sub_lang(),
+            'audio': self.saved_audio_lang(), 'force_kf': self.chk_k.isChecked(),
             'start_s': start, 'end_s': end, 'source_duration': duration,
             'audio_only': bool(audio_only),
             'cookie_path': self.cookie_edit.text().strip(),
@@ -835,18 +868,54 @@ class YtdlpTab(_api.QWidget):
         worker.start()
         self._update_stop_btn()
 
+    def _download_conflict_key(self, config):
+        """Ключ потенциального конфликта выходного файла/.part между параллельными загрузками."""
+        raw_url = (config.get('url') or '').strip()
+        try:
+            norm_url = _api.clean_url(raw_url)
+        except Exception:
+            norm_url = raw_url
+        out_dir = (config.get('outdir') or '').strip() or _api.default_download_dir()
+        try:
+            norm_dir = _api.os.path.normcase(_api.os.path.abspath(out_dir))
+        except Exception:
+            norm_dir = out_dir
+        return (
+            norm_url,
+            norm_dir,
+            config.get('start_s'),
+            config.get('end_s'),
+            config.get('kodik_episode'),
+        )
+
+    def _has_active_conflict(self, config):
+        key = self._download_conflict_key(config)
+        for active_worker in self.active_workers.values():
+            active_cfg = getattr(active_worker, 'c', None)
+            if isinstance(active_cfg, dict) and self._download_conflict_key(active_cfg) == key:
+                return True
+        return False
+
     def _drain_queue(self):
-        while self._dl_queue and len(self.active_workers) < self.MAX_CONCURRENT_DOWNLOADS:
-            cfg = self._dl_queue.pop(0)
+        remaining = []
+        for cfg in self._dl_queue:
             iid = cfg.get('iid', '')
-            if iid in self.items and iid not in self.active_workers:
+            if iid not in self.items:
+                continue
+            if (len(self.active_workers) < self.MAX_CONCURRENT_DOWNLOADS
+                    and iid not in self.active_workers
+                    and not self._has_active_conflict(cfg)):
                 self._launch_download(cfg)
+            else:
+                remaining.append(cfg)
+        self._dl_queue = remaining
 
     def _start_download(self, config):
         iid = config['iid']
         self.items[iid]['config'] = dict(config)
         self._dl_queue = [c for c in self._dl_queue if c.get('iid') != iid]
-        if len(self.active_workers) >= self.MAX_CONCURRENT_DOWNLOADS:
+        if (len(self.active_workers) >= self.MAX_CONCURRENT_DOWNLOADS
+                or self._has_active_conflict(config)):
             self._dl_queue.append(config)
             self._update_stop_btn()
             return

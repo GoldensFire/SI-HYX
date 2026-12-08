@@ -619,14 +619,17 @@ class ProcessFiltersMixin:
                         except queue.Empty:
                             break
                     raise Exception("StoppedByUser")
-                try:
-                    line = line_q.get(timeout=0.25)
-                except queue.Empty:
+                if eof:
                     line = ""
                 else:
-                    if line is None:
-                        eof = True
+                    try:
+                        line = line_q.get(timeout=0.25)
+                    except queue.Empty:
                         line = ""
+                    else:
+                        if line is None:
+                            eof = True
+                            line = ""
                 if line: buf.append(line)
                 now = _api.time.time()
                 elapsed = now - start
@@ -688,8 +691,12 @@ class ProcessFiltersMixin:
                                 pass
                     except Exception:
                         pass
-                if eof and p.poll() is not None:
-                    break
+                if eof:
+                    try:
+                        p.wait(timeout=0.25)
+                        break
+                    except _api.subprocess.TimeoutExpired:
+                        pass
         except Exception:
             try: p.kill()
             except Exception: pass

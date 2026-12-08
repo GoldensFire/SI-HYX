@@ -93,6 +93,7 @@ class DbTableDialog(QDialog):
         self._force = False
         self._filled: set = set()
         self._pending: set = set()
+        self._in_flight: int = 0
         from .db_view_filters import defaults
         self._filter_kinds = defaults()
         self.setWindowTitle("База Shikimori: что в ней и как её обновить")
@@ -270,12 +271,14 @@ class DbTableDialog(QDialog):
         while True:
             left = max(0, int((deadline - time.monotonic()) * 1000))
             self._pool.waitForDone(left)
+            QCoreApplication.sendPostedEvents(self._signals, 0)
             QCoreApplication.processEvents()
-            if self._pool.waitForDone(0) or time.monotonic() >= deadline:
+            if (self._in_flight <= 0 and self._pool.waitForDone(0)) or time.monotonic() >= deadline:
                 return
 
     # ── счёт в рабочем потоке ─────────────────────────────────────────────
     def _start(self, task) -> None:
+        self._in_flight += 1
         self._pool.start(_Job(self._age, task, self._work, self._signals))
 
     def _work(self, age: int, task):
@@ -309,6 +312,7 @@ class DbTableDialog(QDialog):
                 gc.enable()
 
     def _job_done(self, age: int, task, result) -> None:
+        self._in_flight = max(0, self._in_flight - 1)
         if age != self._age:
             return
         if task[0] == "counts":
@@ -355,6 +359,7 @@ class DbTableDialog(QDialog):
         self._filled.add(page)
 
     def _job_failed(self, age: int, task, error: str) -> None:
+        self._in_flight = max(0, self._in_flight - 1)
         if age != self._age:
             return
         if task[0] == "counts":
