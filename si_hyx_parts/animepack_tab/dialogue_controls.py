@@ -8,15 +8,7 @@ import animepack_tab as _api
 def build_controls(tab):
     tab.chk_dialogue = _api.QCheckBox("Диалоги из аниме")
     tab.chk_dialogue.setToolTip(
-        "Добавляет короткие диалоги из настоящих субтитров. Gemini читает "
-        "серию целиком и выбирает отрывок, по которому узнаётся именно это "
-        "аниме, — без названия и имён. Сначала берутся русские субтитры "
-        "SubDL; когда суточная квота SubDL кончится, дальше идут субтитры "
-        "Jimaku, которые Gemini ещё и переводит. Каждая серия стоит одного "
-        "запроса Gemini. Тайтл связывается только по "
-        "точным IMDb/TMDB/AniList ID, сборники серий, OCR и "
-        "AI/Whisper-субтитры не берутся. Ответ — название аниме; ведущий "
-        "произносит только «Серия N».")
+        "Угадать аниме по диалогам.")
     tab.btn_subdl_key = tab._api_key_button("subdl", "Ключ SubDL")
     tab.btn_jimaku_key = tab._api_key_button("jimaku", "Ключ Jimaku")
     tab.box_dialogue = _api.SettingsBox()

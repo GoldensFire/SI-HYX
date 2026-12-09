@@ -17,7 +17,10 @@ from image_entrance_renderer import render
 
 def _check_result(code, err, output):
     if code or not Path(output).is_file() or not Path(output).stat().st_size:
-        raise RuntimeError((err or "пустой ролик появления").strip()[:240])
+        text = (err or "").strip()
+        if len(text) > 600:
+            text = text[-600:]
+        raise RuntimeError(text or "пустой ролик появления")
 
 
 @dataclass

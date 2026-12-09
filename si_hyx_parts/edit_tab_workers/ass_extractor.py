@@ -3,56 +3,161 @@
 # See LICENSE and the public module for attribution and API.
 """AssExtractor. Public namespace: edit_tab_workers."""
 import edit_tab_workers as _api
+from si_hyx_parts.edit_tab_workers.subtitle_extractor import (
+    _SubCache, _SubExtractBase, _is_large_file, _sub_file_key,
+    _sub_window_bounds,
+)
 
 
-class AssExtractor(_api.QThread):
+_ASS_CACHE = _SubCache(max_items=12)
+
+
+class AssExtractor(_SubExtractBase):
     """Извлекает выбранную дорожку субтитров в .ass (для рендера через libass) —
-    в фоне. Эмитит (token, путь_к_ass|None). post(path) — доводка готового
-    файла в том же потоке (холст mov_text, см. subtitle_style.fit_canvas_file)."""
-    done = _api.pyqtSignal(int, object)   # (token, ass_path|None)
+    в фоне. Эмитит (token, путь_к_ass|None). На больших файлах сначала быстро
+    отдаёт окно вокруг плейхеда (partial), затем дочитывает весь файл (done).
+    post(path) — доводка готового файла в том же потоке (холст mov_text, см.
+    subtitle_style.fit_canvas_file)."""
+    done = _api.pyqtSignal(int, object)                   # (token, ass_path|None)
+    partial = _api.pyqtSignal(int, object, float, float)  # (token, ass_path, w0, w1)
 
-    def __init__(self, src, sub_index, token, post=None):
-        super().__init__()
-        self.src = str(src)
-        self.sub_index = int(sub_index)
-        self.token = int(token)
+    def __init__(self, src, sub_index, token, post=None,
+                 around_s=None, window_only=False):
+        super().__init__(src, sub_index, token,
+                         around_s=around_s, window_only=window_only)
         self.post = post
+
+    @staticmethod
+    def _write_temp_bytes(data: bytes):
+        tf = _api.tempfile.NamedTemporaryFile(delete=False, suffix=".ass")
+        out = tf.name
+        try:
+            tf.write(data)
+        finally:
+            tf.close()
+        return out
+
+    def _extract_window(self, w0, w1):
+        cmd = [
+            _api.FFMPEG, "-nostdin", "-v", "error",
+            "-ss", f"{w0:.3f}", "-i", self.src,
+            "-to", f"{w1:.3f}",
+            "-vn", "-an", "-dn", "-map", f"0:s:{self.sub_index}",
+            "-copyts", "-c:s", "ass", "-f", "ass", "-",
+        ]
+        raw = self._run_ffmpeg(cmd, timeout=30, capture_stdout=True)
+        if not raw or self._stopped:
+            return None
+        tmp = None
+        try:
+            tmp = self._write_temp_bytes(raw)
+            if self.post is not None and not self._stopped:
+                self.post(tmp)
+            if self._stopped:
+                try:
+                    _api.os.remove(tmp)
+                except OSError:
+                    pass
+                return None
+            return tmp
+        except Exception:
+            if tmp:
+                try:
+                    _api.os.remove(tmp)
+                except OSError:
+                    pass
+            return None
 
     def run(self):
         out = None
         try:
-            tf = _api.tempfile.NamedTemporaryFile(delete=False, suffix=".ass")
-            out = tf.name; tf.close()
             ext = _api.os.path.splitext(self.src)[1].lower()
-            if self.sub_index == 0 and ext in ('.ass', '.ssa'):
+            is_ext_ass = self.sub_index == 0 and ext in ('.ass', '.ssa')
+            if is_ext_ass:
                 # Внешний ASS/SSA бывает в cp1251: ffmpeg читает его как UTF-8
-                # и заменяет кириллицу на «�». Декодируем сами и отдаём libass
+                # и портит кириллицу. Декодируем сами и отдаём libass
                 # уже UTF-8 — стили, теги и события не меняются.
-                with open(out, "w", encoding="utf-8", newline="") as f:
-                    f.write(_api.read_subtitle_text(self.src))
-            else:
-                cmd = [_api.FFMPEG, "-y", "-i", self.src,
-                       "-map", f"0:s:{self.sub_index}", "-c:s", "ass", out]
-                kw = {}
-                if _api.os.name == 'nt':
-                    kw['creationflags'] = _api.CREATE_NO_WINDOW
-                _api.subprocess.run(cmd, stdout=_api.subprocess.DEVNULL,
-                               stderr=_api.subprocess.DEVNULL, timeout=180, **kw)
-            if not (_api.os.path.exists(out) and _api.os.path.getsize(out) > 0):
-                try: _api.os.remove(out)
-                except Exception: pass
+                text = _api.read_subtitle_text(self.src)
+                if text and not self._stopped:
+                    out = self._write_temp_bytes(text.encode("utf-8"))
+                    if self.post is not None and not self._stopped:
+                        self.post(out)
+                if self._stopped and out:
+                    try:
+                        _api.os.remove(out)
+                    except OSError:
+                        pass
+                    return
+                if not self._stopped:
+                    self.done.emit(self.token, out)
+                return
+
+            cache_key = (None if self.window_only
+                         else _sub_file_key(self.src, self.sub_index,
+                                            bool(self.post)))
+            cached = _ASS_CACHE.get(cache_key)
+            if cached is not None:
+                if not self._stopped:
+                    out = self._write_temp_bytes(cached)
+                    self.done.emit(self.token, out)
+                return
+
+            if (self.around_s is not None
+                    and (self.window_only or _is_large_file(self.src))):
+                w0, w1 = _sub_window_bounds(self.around_s)
+                win_path = self._extract_window(w0, w1)
+                if not self._stopped:
+                    self.partial.emit(self.token, win_path, w0, w1)
+                elif win_path:
+                    try:
+                        _api.os.remove(win_path)
+                    except OSError:
+                        pass
+                if self.window_only or self._stopped:
+                    return
+
+            tf = _api.tempfile.NamedTemporaryFile(delete=False, suffix=".ass")
+            out = tf.name
+            tf.close()
+            cmd = [_api.FFMPEG, "-nostdin", "-y", "-v", "error", "-i", self.src,
+                   "-vn", "-an", "-dn", "-map", f"0:s:{self.sub_index}",
+                   "-c:s", "ass", out]
+            ok = self._run_ffmpeg(cmd, timeout=180, capture_stdout=False)
+            if (not ok or self._stopped
+                    or not (_api.os.path.exists(out) and _api.os.path.getsize(out) > 0)):
+                try:
+                    _api.os.remove(out)
+                except OSError:
+                    pass
                 out = None
-            elif self.post is not None:
-                self.post(out)
+            else:
+                if self.post is not None and not self._stopped:
+                    self.post(out)
+                if self._stopped:
+                    try:
+                        _api.os.remove(out)
+                    except OSError:
+                        pass
+                    return
+                try:
+                    with open(out, "rb") as f:
+                        _ASS_CACHE.put(cache_key, f.read())
+                except OSError:
+                    pass
         except Exception:
             if out:
-                try: _api.os.remove(out)
-                except Exception: pass
+                try:
+                    _api.os.remove(out)
+                except OSError:
+                    pass
             out = None
-        self.done.emit(self.token, out)
+        if not self._stopped and not self.window_only:
+            self.done.emit(self.token, out)
+
 
 AssExtractor.__module__ = _api.__name__
 _api.AssExtractor = AssExtractor
+
 
 class _SeekThumbnailer(_api.QThread):
     """Фоновый извлекатель кадров для превью полосы воспроизведения. Держит одну
@@ -125,6 +230,7 @@ class _SeekThumbnailer(_api.QThread):
         except Exception:
             pass
         return None
+
 
 _SeekThumbnailer.__module__ = _api.__name__
 _api._SeekThumbnailer = _SeekThumbnailer

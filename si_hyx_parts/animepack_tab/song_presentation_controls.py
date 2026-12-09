@@ -41,9 +41,7 @@ class SongPresentationSlider(api._ShareBar):
 def build(tab):
     tab.song_presentation_mix = SongPresentationSlider()
     tab.song_presentation_mix.setToolTip(
-        "Доли среди песенных вопросов. Ползунки делят 100% между "
-        "включёнными способами подачи. Видеоряд доступен для OP/ED; "
-        "если ролика нет, используется аудио песни.")
+        "Доли среди песенных вопросов.")
     tab.sp_song_video_percent = api.QSpinBox(tab)
     tab.sp_song_video_percent.setRange(0, 100)
     tab.sp_song_video_percent.setValue(25)

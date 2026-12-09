@@ -9,9 +9,7 @@ import animepack_tab as _api
 def build_controls(tab):
     tab.chk_sakuga = _api.QCheckBox("Сакуга")
     tab.chk_sakuga.setToolTip(
-        "Вопрос — вырезка самой анимации с Sakugabooru: несколько секунд без "
-        "звука, титров и названия в кадре. Угадывают тайтл по рисовке и "
-        "движению.")
+        "Добавляет анимации с Sakugabooru")
     tab.box_sakuga = _api.SettingsBox()
     layout = _api.QGridLayout(tab.box_sakuga)
     layout.setContentsMargins(16, 0, 0, 0)
@@ -21,9 +19,7 @@ def build_controls(tab):
     tab.sp_sakuga_cut.setValue(_api.SAKUGA_CUT)
     tab.sp_sakuga_cut.setSuffix(" с")
     tab.sp_sakuga_cut.setToolTip(
-        "Сколько секунд отрывка попадёт в вопрос. Вырезка режется с начала: "
-        "там ровно та сцена, ради которой её и выложили. Дольше двадцати "
-        "секунд отрывок в вопрос не идёт — всё лишнее обрезается.")
+        "Сколько секунд отрывка попадёт в вопрос")
     layout.addWidget(tab._lab("Длина отрывка"), 0, 0)
     layout.addWidget(tab.sp_sakuga_cut, 0, 1)
     # Скорость кодирования у сакуги своя, отдельно от вопросов-роликов
@@ -34,11 +30,7 @@ def build_controls(tab):
     tab.sp_sakuga_preset.setValue(_api.VIDEO_PRESET)
     tab.sp_sakuga_preset.setMinimumWidth(44)
     tab.sp_sakuga_preset.setToolTip(
-        "Пресет libsvtav1 для ВЫРЕЗОК: 13 — самый быстрый, 0 — самый "
-        "медленный и качественный. Считается отдельно от пресета "
-        "вопросов-роликов: сакуги в паке много, и она заметная часть времени "
-        "генерации.\n"
-        "CRF у вырезки общий с роликами.")
+        "13 — самый быстрый, 0 — самый медленный и качественный")
     layout.addWidget(tab._lab("Пресет кодирования"), 1, 0)
     layout.addWidget(tab.sp_sakuga_preset, 1, 1)
     layout.setColumnStretch(1, 1)

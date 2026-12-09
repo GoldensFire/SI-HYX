@@ -129,22 +129,16 @@ class InpaintTab(_api.QWidget):
         self.tool_group = _api.QButtonGroup(self)
         self.tool_group.setExclusive(True)
         self.btn_move = self._tool_btn("Курсор", 'fa5s.mouse-pointer',
-                                       "Выделять и перемещать наложенное изображение (второй слой); "
-                                       "тяните за уголки/стороны — меняется размер. Esc или клик вне — "
-                                       "снять выделение, Enter — вжать слой. Инструмент по умолчанию.")
+                                       "Выделять и перемещать наложенное изображение")
         self.btn_brush = self._tool_btn("Кисть", 'fa5s.paint-brush',
-                                        "Рисуйте прямо по фото выбранным цветом — мазок вживается в "
-                                        "картинку (обычная кисть, как в Paint). Цвет — в блоке «Кисть» "
-                                        "ниже, Alt+клик — пипетка цвета. Это НЕ удаление объектов.")
+                                        "Обычная кисть, как в Paint. Alt+ЛКМ — пипетка цвета.")
         self.btn_erase = self._tool_btn("Ластик", 'fa5s.eraser',
-                                        "Стирает мазки «Кисти» (то, что вы нарисовали поверх фото). "
-                                        "Размер — ползунком «Кисть».")
+                                        "Стирает мазки «Кисти». Размер — ползунком «Кисть».")
         self.btn_crop = self._tool_btn("Кадрировать", 'fa5s.crop-alt',
-                                       "Выделите прямоугольник и нажмите «Применить» прямо на холсте (или Enter)")
+                                       "")
         self.btn_blur = self._tool_btn("Размытие", 'fa5s.tint',
-                                       "Замыливает фото там, где провели кистью (лица, номера, "
-                                       "фон). Размер — ползунком «Кисть», силу — ползунком "
-                                       "«Степень размытия» ниже. Ctrl+Z отменяет мазок.")
+                                       "Замыливает фото там, где провели кистью Размер — ползунком «Кисть», силу "
+                                       "— ползунком «Степень размытия» ниже.")
         # «Удалить объект» — это инструмент-кисть удаления (как Spot Healing Brush в
         # Photoshop): выбрал → закрашиваешь красным объект/водяной знак → он сразу
         # стирается, а фон дорисовывает нейросеть. Отдельной кнопки «выделить»
@@ -178,8 +172,7 @@ class InpaintTab(_api.QWidget):
         row_blur.addWidget(_api.QLabel("Степень:"))
         self.sld_blur = _api._JumpSlider(_api.Qt.Orientation.Horizontal)
         self.sld_blur.setRange(1, 60); self.sld_blur.setValue(12)
-        self.sld_blur.setToolTip("Насколько сильно замыливать под кистью "
-                                 "(радиус размытия в пикселях изображения).")
+        self.sld_blur.setToolTip("Насколько сильно замыливать под кистью")
         self.sld_blur.valueChanged.connect(self._on_blur_strength)
         row_blur.addWidget(self.sld_blur, 1)
         self.lbl_blur = _api.QLabel("12"); self.lbl_blur.setFixedWidth(30)
@@ -189,18 +182,14 @@ class InpaintTab(_api.QWidget):
         # не разрывать пару «Размытие» + его «Степень».
         tl.addLayout(self._tool_row(
             self.btn_bars,
-            "Ищет чёрную рамку по краям (как «Обрезать чёрные полосы» во вкладке "
-            "«Обработка») и сразу кадрирует по ней. Если полос нет — ничего не "
-            "меняет. Ctrl+Z отменяет."))
+            "Ищет чёрную рамку по краям. Если полос нет — ничего не меняет."))
         self.tool_group.addButton(self.btn_run)
         # «Удалить объект» и «Удалить фон» — со значком ⓘ и кратким описанием рядом
         # (по просьбе: что именно делает каждая кнопка).
         tl.addLayout(self._tool_row(
             self.btn_run,
-            "«Удалить объект» — кисть удаления (как Spot Healing Brush в Photoshop). "
-            "Выберите её и закрасьте красным лишний объект/водяной знак/надпись — на "
-            "отпускании кнопки мыши закрашенное стирается, а фон под ним дорисовывает "
-            "Используется нейросеть LaMa OnnX. Может медленно работать на слабом процессоре"))
+            "«Удалить объект» — кисть удаления. Используется нейросеть LaMa OnnX. "
+            "Может медленно работать на слабом процессоре"))
         tl.addLayout(self._tool_row(
             self.btn_bg,
             "Нейросеть RMBG-2.0 находит "
@@ -217,35 +206,6 @@ class InpaintTab(_api.QWidget):
         # «Применить кадрирование» теперь живёт ПРЯМО на холсте (как в Photoshop) —
         # см. InpaintCanvas._crop_apply_btn. Отдельной кнопки в панели больше нет.
         left.addWidget(grp_tools)
-
-        # ── Фигуры и текст ───────────────────────────────────────────────────
-        # Одна кнопка «Фигуры» прячет прямоугольник/эллипс/линию/стрелку во
-        # всплывающей панели (flyout, как в Photoshop). Рядом — кнопка «Текст».
-        # Параметры (заливка/шрифт/размер) и экранная пипетка живут ВНУТРИ
-        # всплывающих панелей, открывающихся по клику на кнопку.
-        grp_shape = _api.QGroupBox("Фигуры и текст")
-        shl = _api.QVBoxLayout(grp_shape); shl.setSpacing(6)
-        self._cur_shape_tool = _api.InpaintCanvas.TOOL_RECT
-        self.btn_shapes = self._tool_btn(
-            "Фигуры", 'fa5s.shapes',
-            "Прямоугольник, эллипс, линия, стрелка — выбор во всплывающей панели. "
-            "Толщина = размер кисти, цвет = цвет кисти. Нарисованную фигуру можно "
-            "перетащить, пока не выбран другой инструмент.")
-        self.btn_text = self._tool_btn(
-            "Текст", 'fa5s.font',
-            "Кликните по холсту и введите текст. Шрифт/размер — во всплывающей "
-            "панели; размещённый текст можно перетащить мышью.")
-        self.tool_group.addButton(self.btn_shapes)
-        self.tool_group.addButton(self.btn_text)
-        self.btn_shapes.clicked.connect(self._on_shapes_btn)
-        self.btn_text.clicked.connect(self._on_text_btn)
-        shl.addWidget(self.btn_shapes)
-        shl.addWidget(self.btn_text)
-        left.addWidget(grp_shape)
-        # Всплывающие панели (создаём один раз, переиспользуем). Внутри —
-        # self.chk_fill / self.cmb_font / self.spin_font (нужны коду ниже).
-        self._build_shape_flyout()
-        self._build_text_flyout()
 
         # ── Кисть: размер + цвет ─────────────────────────────────────────────
         grp_brush = _api.QGroupBox("Кисть")
@@ -264,8 +224,7 @@ class InpaintTab(_api.QWidget):
         row_col.addWidget(_api.QLabel("Цвет:"))
         self.btn_brush_color = _api.QPushButton()
         self.btn_brush_color.setFixedSize(40, 22)
-        self.btn_brush_color.setToolTip("Цвет мазка кисти — клик откроет окно выбора "
-                                        "цвета (Alt+клик по картинке берёт цвет пипеткой).")
+        self.btn_brush_color.setToolTip("Цвет кисти")
         self.btn_brush_color.clicked.connect(self._pick_brush_color)
         self._update_color_swatch(_api.QColor(235, 45, 45))
         row_col.addWidget(self.btn_brush_color)
@@ -274,6 +233,32 @@ class InpaintTab(_api.QWidget):
         row_col.addStretch()
         gb.addLayout(row_col)
         left.addWidget(grp_brush)
+
+        # ── Фигуры и текст ───────────────────────────────────────────────────
+        # Одна кнопка «Фигуры» прячет прямоугольник/эллипс/линию/стрелку во
+        # всплывающей панели (flyout, как в Photoshop). Рядом — кнопка «Текст».
+        # Параметры (заливка/шрифт/размер) и экранная пипетка живут ВНУТРИ
+        # всплывающих панелей, открывающихся по клику на кнопку.
+        grp_shape = _api.QGroupBox("Фигуры и текст")
+        shl = _api.QVBoxLayout(grp_shape); shl.setSpacing(6)
+        self._cur_shape_tool = _api.InpaintCanvas.TOOL_RECT
+        self.btn_shapes = self._tool_btn(
+            "Фигуры", 'fa5s.shapes',
+            "Добавить фигуру")
+        self.btn_text = self._tool_btn(
+            "Текст", 'fa5s.font',
+            "Добавить текст")
+        self.tool_group.addButton(self.btn_shapes)
+        self.tool_group.addButton(self.btn_text)
+        self.btn_shapes.clicked.connect(self._on_shapes_btn)
+        self.btn_text.clicked.connect(self._on_text_btn)
+        shl.addWidget(self.btn_shapes)
+        shl.addWidget(self.btn_text)
+        left.addWidget(grp_shape)
+        # Всплывающие панели (создаём один раз, переиспользуем). Внутри —
+        # self.chk_fill / self.cmb_font / self.spin_font (нужны коду ниже).
+        self._build_shape_flyout()
+        self._build_text_flyout()
 
         # ── Вид ──────────────────────────────────────────────────────────────
         # Кнопку «Сбросить маску» убрали: маска удаления теперь временная (стирается

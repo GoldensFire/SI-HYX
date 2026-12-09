@@ -232,9 +232,8 @@ class AnimePackTabLayoutMixin:
         self.cb_generation_priority = PrioritySlider()
         self.cb_generation_priority.currentIndexChanged.connect(self._change_priority)
         self.cb_generation_priority.setToolTip(
-            "Низкий ограничивает параллельные задачи двумя и понижает приоритет "
-            "рабочих потоков и ffmpeg. Обычный использует заданное число потоков. "
-            "Приоритет можно менять во время генерации; начатые задачи завершаются.")
+            "Низкий - используется ограниченные мощности компьютера и пак "
+            "генерируется медленее, зато ПК не зависает")
         self.queue_list = _api.QListWidget()
         self.queue_list.setMaximumHeight(100)
         self.queue_list.setVisible(False)
@@ -257,8 +256,7 @@ class AnimePackTabLayoutMixin:
         self.btn_table.setIcon(_api.get_icon('fa5s.table'))
         self.btn_table.setEnabled(False)
         self.btn_table.setToolTip(
-            "Что именно отобрано в пак: тема, раунд, аниме, песня, род вопроса и "
-            "цена. После генерации открывается в отдельном окне.")
+            "Посмотреть что в сгенерированном паке")
         self.btn_table.clicked.connect(self._toggle_table)
         v.addWidget(_api.QLabel("Приоритет генерации:"))
         v.addWidget(self.cb_generation_priority)
@@ -485,11 +483,10 @@ class AnimePackTabLayoutMixin:
         from .source_switch import SourceSwitch
         self.src_switch = SourceSwitch(_api.C)
         self.src_switch.btn_shiki.setToolTip(
-            "Аниме берутся случайной выборкой из каталога Shikimori. Год, тип, "
-            "оценка и исключённые жанры фильтруются самим Shikimori.")
+            "Аниме берутся случайной выборкой из каталога Shikimori")
         self.src_switch.btn_lists.setToolTip(
             "Аниме берутся из списков добавленных ниже людей на MyAnimeList / "
-            "Shikimori / AniList; ник того, у кого тайтл есть, пишется в ответе.")
+            "Shikimori / AniList")
         self.src_switch.changed.connect(self._on_source_switched)
         v.addWidget(self.src_switch)
         # Каталог Shikimori кэшируется на диск и живёт там, пока его не обновят
@@ -501,17 +498,8 @@ class AnimePackTabLayoutMixin:
         self.btn_refresh_db = _api.QPushButton("Обновить базу")
         self.btn_refresh_db.setIcon(_api.get_icon('fa5s.database'))
         self.btn_refresh_db.setToolTip(
-            "Открывает панель базы Shikimori: сколько в ней карточек аниме и "
-            "манги, сколько узнаваемых франшиз и что накопилось за генерации, а "
-            "заодно таблицы тайтлов и персонажей с их индексом и сложностью.\n"
-            "Обновляется база оттуда же и по частям: только аниме, только манга, "
-            "только узнаваемость франшиз — или всё подряд, как раньше. Каталог "
-            "берётся ЦЕЛИКОМ, сколько бы тайтлов под текущие фильтры (год, типы, "
-            "оценка, исключённые жанры) в нём ни было, поэтому идти может долго — "
-            "минуты и десятки минут; остановить можно там же, набранное "
-            "останется.\n"
-            "Сохранённое переживает перезапуск программы: следующая генерация не "
-            "тратит на каталог ни одного запроса.")
+            "Перед генерацией пака обязательно прогнать 1 раз - база сохраняется "
+            "навсегда и работает в том числе после перезапуска программы")
         self.btn_refresh_db.clicked.connect(self._open_db_table)
         v.addWidget(self.btn_refresh_db)
 
@@ -724,9 +712,7 @@ class AnimePackTabLayoutMixin:
         # в какой пропорции.
         self.mix = _api._MixSlider()
         self.mix.setToolTip(
-            "Доли включённых частей в процентах. Их сумма — 100%. "
-            "Изменение одной доли распределяет остаток между остальными. "
-            "Снимите галочку, чтобы убрать часть вместе с её ползунком.")
+            "Доли включённых частей в процентах.")
         self.mix.changed.connect(self._on_mix_changed)
         # Что и в каком количестве получится — первой строкой группы, чтобы это
         # было видно сразу, не листая до конца (просьба пользователя).
@@ -750,8 +736,7 @@ class AnimePackTabLayoutMixin:
         self.chk_in = _api.QCheckBox("OST")
         for chk in (self.chk_op, self.chk_ed, self.chk_in):
             chk.setChecked(True)
-            chk.setToolTip("Брать песни этого типа. Снимите — в паке их не "
-                           "будет совсем.")
+            chk.setToolTip("")
             chk.toggled.connect(self._on_song_kinds_toggled)
         from .difficulty_range import DifficultyRange
         self.song_diff_range = DifficultyRange(0, 100)
@@ -760,15 +745,8 @@ class AnimePackTabLayoutMixin:
         self.sp_diff_max = self.song_diff_range.high_control
         self.sp_ost_diff_min = self.ost_diff_range.low_control
         self.sp_ost_diff_max = self.ost_diff_range.high_control
-        diff_tip = ("Доля игроков сайта Anime Music Quiz, угадавших песню: "
-                    "0 — почти никто, 100 — почти все. Это songDifficulty из "
-                    "базы AnisongDB, а не сходство кавера с оригиналом.\n"
-                    "Рамки ДВЕ и они независимы: опенинги с эндингами слушаются "
-                    "верхней, OST — нижней. Сузили верхнюю и увидели в паке песню "
-                    "со сложностью из старого диапазона — это OST, у него рамка "
-                    "своя (просьба пользователя).\n"
-                    "Опенинги и эндинги с видеорядом рамку не соблюдают: их "
-                    "угадывают по картинке, а не по музыке.")
+        diff_tip = ("Доля игроков сайта Anime Music Quiz, угадавших песню: 0 — почти никто, "
+                    "100 — почти все")
         for slider in (self.sp_diff_min, self.sp_diff_max,
                        self.sp_ost_diff_min, self.sp_ost_diff_max):
             slider.setToolTip(diff_tip)
@@ -799,12 +777,7 @@ class AnimePackTabLayoutMixin:
         # (просьба пользователя).
         self.chk_manga = _api.QCheckBox("Манга")
         self.chk_manga.setToolTip(
-            "Добавляет в ползунок состава долю вопросов по МАНГЕ (а также "
-            "манхве, манхуа и ранобэ). Вопросом служит СТРАНИЦА оригинала с "
-            "MangaDex — разворот из середины случайной главы.\n"
-            "Тайтлы берутся из списков, переключённых на «Манга/манхва/маньхуа», либо "
-            "из каталога Shikimori.\n"
-            "Снятая галочка убирает мангу с ползунка целиком.")
+            "Добавляет мангу")
         self.chk_manga.toggled.connect(self._on_manga_toggled)
         self.cb_manga_lang = _api.QComboBox()
         for key in _api.MANGA_LANGS:
@@ -913,14 +886,7 @@ class AnimePackTabLayoutMixin:
         # ── Вопрос по сюжету (Fandom + Gemini) ────────────────────────────
         self.chk_plot = _api.QCheckBox("Сюжетные вопросы")
         self.chk_plot.setToolTip(
-            "Добавляет в ползунок состава долю вопросов ПО СЮЖЕТУ: программа "
-            "находит вики тайтла на fandom.com, берёт со страницы случайной "
-            "серии раздел с пересказом и просит Gemini сделать из него вопрос.\n"
-            "Fandom работает без ключей, а вот для Gemini нужен ВАШ ключ — "
-            "бесплатного тарифа хватает, но запросов в минуту там немного, и "
-            "пак с большой долей сюжета собирается заметно дольше обычного.\n"
-            "Вики есть не у всякого тайтла: если пересказа не нашлось, вопрос "
-            "просто достанется следующему тайтлу.")
+            "Добавляет вопросы по сюжету")
         self.chk_plot.toggled.connect(self._on_plot_toggled)
         self.cb_plot_mode = _api.QComboBox()
         for mode in _api.PLOT_MODES:
@@ -942,26 +908,14 @@ class AnimePackTabLayoutMixin:
             self.cb_gemini_model.addItem(model, model)
         self.cb_gemini_model.setCurrentText(_api.GEMINI_DEFAULT_MODEL)
         self.cb_gemini_model.setToolTip(
-            "Flash-Lite — рабочая лошадка с самой высокой бесплатной квотой. "
-            "Flash думает лучше, но запросов в сутки у него меньше. Gemma 4 — "
-            "самые слабые, зато с отдельной большой квотой; рассуждение у них "
-            "только «минимальное» или «высокое». Новые "
-            "стабильные Flash-модели добавляются из Gemini API автоматически.")
+            "Модель для сюжетных вопросов и диалогов")
         self.cb_gemini_think = _api.QComboBox()
         for level in _api.GEMINI_THINKING_LEVELS:
             self.cb_gemini_think.addItem(_api.GEMINI_THINKING_LABELS[level], level)
         self.cb_gemini_think.setCurrentIndex(
             self.cb_gemini_think.findData(_api.GEMINI_THINKING_LEVEL))
         self.cb_gemini_think.setToolTip(
-            "Сколько модель думает перед ответом. Уровень общий для любой "
-            "выбранной модели Gemini.\n"
-            "«Минимальный» — самый дешёвый и быстрый: для раскладки готовых "
-            "ответов по франшизам думать не над чем.\n"
-            "Выше уровень — аккуратнее загадки по названию и пересказы сюжета, "
-            "но каждый запрос идёт дольше, а суточная квота бесплатного тарифа "
-            "кончается быстрее.\n"
-            "Уровень, которого модель не знает, она отвергает — её ответ придёт "
-            "в журнал как есть.")
+            "Уровень рассуждения модели")
         from si_hyx_parts.animepack_tab.gemini_model_controls import setup
         setup(self)
         self.box_plot = _api.SettingsBox()

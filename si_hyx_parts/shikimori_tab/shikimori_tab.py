@@ -369,11 +369,6 @@ class ShikimoriTab(ShikimoriSearchMixin, PackExclusionMixin, _api.QWidget):
         grp_packs = _api.QGroupBox("Исключить паки")
         pl = _api.QVBoxLayout(grp_packs)
         pl.setSpacing(6)
-        info = _api.QLabel("Спрятать из выдачи тайтлы, которые встречаются в ответах "
-                      "или тексте вопросов выбранных .siq-паков.")
-        info.setWordWrap(True)
-        info.setStyleSheet(f"color:{_api.C['text3']}; font-size:11px;")
-        pl.addWidget(info)
         self.btn_packs = _api.QPushButton("Выбрать паки…")
         self.btn_packs.setIcon(_api.get_icon('fa5s.layer-group'))
         self.btn_packs.setToolTip(

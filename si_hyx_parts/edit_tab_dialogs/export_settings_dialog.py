@@ -35,9 +35,7 @@ class _ExportSettingsDialog(ProcessMirrorMixin, _api.QDialog):
         lay.setContentsMargins(16, 14, 16, 12); lay.setSpacing(10)
 
         info = _api.QLabel(
-            "Те же настройки, что во вкладке «Обработка», — правка здесь меняет их "
-            "и там, и наоборот. Применяются в режимах «Перекодировать настройками "
-            "«Обработки»» (видео и звук) и «(Аудио) …» (только звук).")
+            "")
         info.setWordWrap(True)
         lay.addWidget(info)
 

@@ -10,8 +10,7 @@ def build_controls(tab):
     grid.setContentsMargins(0, 0, 0, 0)
     tab.chk_karaoke = ap.QCheckBox("Караоке — romaji с подсветкой")
     tab.chk_karaoke.setToolTip(
-        "OP, ED и OST становятся видео с пословной или послоговой подсветкой. "
-        "Перевод включается отдельной галочкой. Версия песни проверяется по аудио.")
+        "Добавляет караоке-видео")
     grid.addWidget(tab.chk_karaoke, 0, 0, 1, 2)
     tab.box_karaoke = ap.SettingsBox()
     inner = ap.QGridLayout(tab.box_karaoke)
@@ -23,13 +22,12 @@ def build_controls(tab):
     tab.sp_karaoke_percent.hide()
     tab.chk_karaoke_translations = ap.QCheckBox("Показывать перевод — RU, иначе EN")
     tab.chk_karaoke_translations.setToolTip(
-        "По умолчанию только romaji. Перевод показывается при наличии проверенного соответствия строк.")
+        "По умолчанию только romaji. Перевод показывается только если есть.")
     tab.chk_karaoke_ai = ap.QCheckBox("Если нет готовых таймингов — распознать вокал")
     tab.chk_karaoke_ai.setChecked(True)
     tab.chk_karaoke_ai.setToolTip(
         "Сначала Karaoke Mugen, затем AMLL TTML. Если подходящих таймингов нет, "
-        "текст берётся с AnimeLyrics / AnimeSongLyrics и выравнивается с вокалом. "
-        "Обработчик и модели устанавливаются при первом использовании.")
+        "текст берётся с AnimeLyrics / AnimeSongLyrics и выравнивается с вокалом.")
     inner.addWidget(tab.chk_karaoke_ai, 1, 0, 1, 2)
     tab.sp_karaoke_crf = ap.QSpinBox()
     tab.sp_karaoke_crf.setRange(1, 63)

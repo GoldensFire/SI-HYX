@@ -9,10 +9,9 @@ import animepack_tab as _api
 def build_controls(tab):
     tab.chk_studio = _api.QCheckBox("Студия")
     tab.chk_studio.setToolTip(
-        "Вопрос — три кадра из трёх разных аниме одной студии. Назвать нужно "
-        "только СТУДИЮ. Каждый кадр показывается 4 секунды вместе с надписью "
-        "«Назовите студию». Gemini выбирает только кадры с персонажами "
-        "и без видимого названия аниме. Нужен ключ Gemini.")
+        "Угадать студию по аниме — три кадра из трёх разных аниме одной студии. "
+        "Gemini выбирает только кадры с персонажами и без видимого названия "
+        "аниме. Нужен ключ Gemini.")
     tab.box_studio = _api.SettingsBox()
     tab.box_studio.setVisible(False)
     tab.chk_studio.toggled.connect(lambda value: toggle(tab, value))

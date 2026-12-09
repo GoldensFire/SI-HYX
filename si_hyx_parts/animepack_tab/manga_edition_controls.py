@@ -11,10 +11,7 @@ def build(tab):
          zip(KEYS, ("accent", "green", "yellow"))])
     tab.manga_edition_bar.setMinimumWidth(240)
     tab.manga_edition_bar.setToolTip(
-        "Доли среди вопросов по комиксам. Перетаскивайте границы: сумма "
-        "всегда 100%. Нулевая доля исключает этот тип. Ваншоты и додзинси "
-        "относятся к доле манги. При выключенном строгом режиме и нехватке "
-        "кандидатов доли могут перераспределиться между включёнными типами.")
+        "Доли среди вопросов по манге")
     tab.manga_edition_bar.changed.connect(tab._recount)
     # Рамки сложности изданий с нулевой долей прячутся.
     from .level_panel import refresh

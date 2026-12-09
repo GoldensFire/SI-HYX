@@ -766,7 +766,7 @@ class EditTab(
         try:
             with open(_api.EDITOR_SETTINGS_PATH, "r", encoding="utf-8") as f:
                 settings = _api.json.load(f)
-            self.cmb_mode.setCurrentIndex(int(settings.get('mode_index', 1)))
+            self.cmb_mode.setCurrentIndex(int(settings.get('mode_index', 4)))
             self.cmb_encoder.setCurrentIndex(int(settings.get('encoder_index', 0)))
             if hasattr(self, 'cmb_pb_quality'):
                 # Без сигнала: файла ещё нет, применится при загрузке.
@@ -896,9 +896,11 @@ class EditTab(
                 _api.os.remove(self.tmp_proxy_file)
         except Exception:
             pass
-        # Дожидаемся фоновых извлечений субтитров.
+        # Останавливаем и дожидаемся фоновых извлечений субтитров.
         for ex in list(getattr(self, '_sub_threads', [])):
             try:
+                if hasattr(ex, 'stop'):
+                    ex.stop()
                 if ex.isRunning():
                     if not ex.wait(2000):
                         ex.terminate(); ex.wait()

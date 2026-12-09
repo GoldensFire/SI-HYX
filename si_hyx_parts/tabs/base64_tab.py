@@ -215,8 +215,7 @@ class Base64Tab(_api.QWidget):
         self.chk_make_txt = _api.QCheckBox("Создавать .txt файл")
         self.chk_make_txt.setChecked(False)
         self.chk_make_txt.setToolTip(
-            "Включено: рядом с файлом сохраняется <имя>_base64.txt.\n"
-            "Выключено: результат только в этом поле и в буфере обмена.")
+            "Включено: рядом с файлом дополнительно сохраняется txt файл с base64")
         vl.addWidget(self.chk_make_txt)
 
         h_btns = _api.QHBoxLayout()

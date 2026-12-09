@@ -19,11 +19,7 @@ def build_controls(tab):
         tab.cb_gemini_title_model.addItem(model, model)
     tab.cb_gemini_title_model.setCurrentText(api.GEMINI_DEFAULT_MODEL)
     tab.cb_gemini_title_model.setToolTip(
-        "Модель для загадок по названию: синонимы, антонимы, украинский, "
-        "определения.\n"
-        "Отдельная от сюжета и диалогов: там модель пересказывает живой "
-        "текст, а здесь подбирает слова к сотне названий за один запрос.\n"
-        "Ключ Gemini общий — он задаётся в блоке «Модели ИИ · Gemini».")
+        "Модель для вопросов по названию: синонимы, антонимы, определения")
     tab.cb_gemini_title_think = api.QComboBox()
     for level in api.GEMINI_THINKING_LEVELS:
         tab.cb_gemini_title_think.addItem(api.GEMINI_THINKING_LABELS[level],
@@ -31,9 +27,7 @@ def build_controls(tab):
     tab.cb_gemini_title_think.setCurrentIndex(
         tab.cb_gemini_title_think.findData(api.GEMINI_THINKING_LEVEL))
     tab.cb_gemini_title_think.setToolTip(
-        "Сколько модель думает над загадками по названию.\n"
-        "Выше уровень — аккуратнее синонимы и определения, но каждый запрос "
-        "идёт дольше, а суточная квота бесплатного тарифа кончается быстрее.")
+        "Уровень рассуждения модели")
     tab.cb_gemini_title_model.currentTextChanged.connect(
         lambda: refresh_levels(tab))
     tab.box_gemini_titles = api.SettingsBox()

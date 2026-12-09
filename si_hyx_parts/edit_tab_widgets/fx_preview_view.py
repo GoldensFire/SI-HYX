@@ -299,6 +299,12 @@ class FxPreviewView(_api.QWidget):
             nt = min(max(t + npt.y() - self._crop_anchor.y(), 0.0), 1.0 - bh)
             self._crop_norm = _api.QRectF(nl, nt, bw, bh)
             return
+        if d == 'new':
+            ax, ay = self._crop_anchor.x(), self._crop_anchor.y()
+            x, y = min(max(npt.x(), 0.0), 1.0), min(max(npt.y(), 0.0), 1.0)
+            self._crop_norm = _api.QRectF(
+                min(ax, x), min(ay, y), abs(x - ax), abs(y - ay))
+            return
         x, y = min(max(npt.x(), 0.0), 1.0), min(max(npt.y(), 0.0), 1.0)
         if 'l' in d: l = min(x, r - minsz)
         if 'r' in d: r = max(x, l + minsz)
@@ -370,29 +376,36 @@ class FxPreviewView(_api.QWidget):
         self._update_crop_buttons()
 
     def keyPressEvent(self, ev):
-        if self._crop_mode and self.has_crop():
+        if self._crop_mode:
             if ev.key() == _api.Qt.Key.Key_Escape:
                 self.cancel_crop(); ev.accept(); return
-            if ev.key() in (_api.Qt.Key.Key_Return, _api.Qt.Key.Key_Enter):
+            if self.has_crop() and ev.key() in (_api.Qt.Key.Key_Return, _api.Qt.Key.Key_Enter):
                 self.apply_crop(); ev.accept(); return
         super().keyPressEvent(ev)
 
     def mousePressEvent(self, ev):
         if (self._crop_mode and ev.button() == _api.Qt.MouseButton.LeftButton
                 and self.has_image()):
-            handle = self._crop_handle_at(ev.position())
+            pos = ev.position()
+            vr = self.image_rect()
+            handle = self._crop_handle_at(pos)
             if handle is not None:
                 self._crop_drag = handle
-                self._crop_anchor = self._widget_to_norm(ev.position(), clamp=False)
+                self._crop_anchor = self._widget_to_norm(pos, clamp=False)
                 self._crop_start_rect = _api.QRectF(self._crop_norm)
-            else:
-                n = self._widget_to_norm(ev.position())
+                self.setCursor(self._crop_cursor(self._crop_drag))
+            elif vr.contains(pos):
+                n = self._widget_to_norm(pos)
                 if n is not None:
                     self._crop_norm = _api.QRectF(n.x(), n.y(), 0.0, 0.0)
-                    self._crop_drag = 'br'
+                    self._crop_drag = 'new'
                     self._crop_anchor = n
                     self._crop_start_rect = _api.QRectF(self._crop_norm)
-            self.setCursor(self._crop_cursor(self._crop_drag))
+                self.setCursor(self._crop_cursor(self._crop_drag))
+            else:
+                self._crop_norm = None
+                self._crop_drag = None
+                self.setCursor(_api.Qt.CursorShape.ArrowCursor)
             self._update_crop_buttons()
             self.update()
             ev.accept()
@@ -427,7 +440,12 @@ class FxPreviewView(_api.QWidget):
                     self.update()
                 ev.accept()
                 return
-            self.setCursor(self._crop_cursor(self._crop_handle_at(ev.position())))
+            pos = ev.position()
+            handle = self._crop_handle_at(pos)
+            if handle is not None or self.image_rect().contains(pos):
+                self.setCursor(self._crop_cursor(handle))
+            else:
+                self.setCursor(_api.Qt.CursorShape.ArrowCursor)
             ev.accept()
             return
         area = self.image_rect()

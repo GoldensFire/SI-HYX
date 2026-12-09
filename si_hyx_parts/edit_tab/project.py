@@ -202,7 +202,7 @@ class EditTabProjectMixin:
         if (b is not None and not getattr(self, "_cut_btn_cancel", False)
                 and not (still and single)):
             self._set_export_btn_mode("Экспорт", 'fa5s.file-export')
-            b.setToolTip("Сохранить кусок в файл" if single
+            b.setToolTip("Сохранить файл" if single
                          else "Склеить клипы проекта в один файл (Ctrl+S)")
             if n > 0:
                 b.setEnabled(True)

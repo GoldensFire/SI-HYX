@@ -82,22 +82,17 @@ class EditTabLayoutMixin:
             "Перекодировать настройками «Обработки»",
             "(Аудио) Перекодировать настройками «Обработки»",
         ])
-        # По умолчанию — «Перекодировать» (кадрово точная обрезка).
-        self.cmb_mode.setCurrentIndex(1)
+        # По умолчанию — «Перекодировать настройками «Обработки»».
+        self.cmb_mode.setCurrentIndex(4)
         self.cmb_mode.setToolTip(
-            "Быстро — copy без перекодировки (начало прилипает к ключевому кадру).\n"
-            "Перекодировать — кадрово точно, но медленно и с потерями.\n"
-            "Smart Cut — точные границы реза перекодируются, середина копируется "
-            "без потерь (быстро и с сохранением качества).\n"
-            "Перекодировать настройками «Обработки» — точный рез и текущие настройки "
-            "вкладки «Обработка» (кодек/CRF/скорость/громкость/fps) ОДНИМ проходом, "
-            "без двойной перекодировки. Наложенные картинки вшиваются тем же "
-            "проходом; кодировщик и «Вшить субтитры»/кадрирование/пикселизация "
-            "в этом режиме не применяются.\n"
+            "Быстро — без перекодировки (не всегда срабатывает точно).\n"
+            "Перекодировать — кадрово точно, но с потерями.\n"
+            "Smart Cut — перекодируются границы, середина копируется без потерь "
+            "(быстро и с сохранением качества).\n"
+            "Перекодировать настройками «Обработки» (по умолчанию) — покадрово точно "
+            "и перекодируется сразу со сжатием.\n"
             "(Аудио) Перекодировать настройками «Обработки» — то же самое, но "
-            "видеоряд отбрасывается: на выходе ТОЛЬКО звуковая дорожка (.opus) с "
-            "текущими настройками звука «Обработки» (битрейт/громкость/фейды/"
-            "скорость).")
+            "видеоряд отбрасывается: на выходе ТОЛЬКО звуковая дорожка (.opus)")
         # Не даём комбобоксу диктовать ширину панели по длине пункта (иначе панель
         # переполняется и обрезается). Закрытый комбо подстраивается под N символов,
         # полный текст пунктов виден в выпадающем списке.
@@ -186,9 +181,7 @@ class EditTabLayoutMixin:
         self.chk_burn_subs.setChecked(False)
         self._relax_width(self.chk_burn_subs)
         self.chk_burn_subs.setToolTip(
-            "Жёстко впечатывает выбранную дорожку субтитров в кадр.\n"
-            "Требует перекодировки видео (режим обрезки будет проигнорирован).\n"
-            "Субтитры выбираются в панели справа от видео.")
+            "Добавляет в видео субтитры.")
         self.chk_burn_subs.setStyleSheet(self.chk_overwrite.styleSheet())
 
         # Папка сохранения результата ("" = рядом с исходником)
@@ -240,9 +233,6 @@ class EditTabLayoutMixin:
         ])
         self.cmb_pb_quality.setToolTip(
             "Качество предпросмотра (не влияет на экспорт).\n"
-            "Полное — играет оригинал без прокси. Исключение — AV1: его "
-            "QtMultimedia не тянет напрямую, поэтому для него прокси строится "
-            "всегда (это единственный случай «не поддерживается»).\n"
             "1/2 и 1/4 — плеер всегда показывает уменьшенную копию (прокси): "
             "воспроизведение и перемотка работают быстрее на тяжёлых файлах.")
         self.cmb_pb_quality.setSizeAdjustPolicy(
@@ -270,9 +260,7 @@ class EditTabLayoutMixin:
         self.spin_proxy_min.setSpecialValueText("Весь файл")
         self.spin_proxy_min.setSuffix(" мин")
         self.spin_proxy_min.setToolTip(
-            "Создавать прокси только для первых N минут видео (0 — весь файл).\n"
-            "Усечённый прокси собирается быстрее на длинных/тяжёлых файлах.\n"
-            "Предпросмотр ограничится этим отрезком; на экспорт и обрезку не влияет.")
+            "Создавать прокси только для первых N минут видео (0 — весь файл).")
         self._relax_width(self.spin_proxy_min)
         self.spin_proxy_min.valueChanged.connect(lambda *_: self._on_pb_quality_changed())
         pbq_card._body.addWidget(pmin_lbl)
@@ -339,8 +327,7 @@ class EditTabLayoutMixin:
         self.btn_export_settings.setFixedWidth(self._EXPORT_GEAR_W)
         self.btn_export_settings.setFocusPolicy(_api.Qt.FocusPolicy.NoFocus)
         self.btn_export_settings.setToolTip(
-            "Настройки экспорта «Перекодировать настройками «Обработки»»: звук и "
-            "видео — те же, что во вкладке «Обработка» (связаны в обе стороны)")
+            "Настройки экспорта «Перекодировать настройками «Обработки»»")
         self.btn_export_settings.clicked.connect(self._open_export_settings)
 
         # progress/log_label больше не показываются в интерфейсе (прогресс идёт в
@@ -493,8 +480,7 @@ class EditTabLayoutMixin:
         self.btn_edit_subs.setFixedSize(row_h + 4, row_h)
         self.btn_edit_subs.setCursor(_api.Qt.CursorShape.PointingHandCursor)
         self.btn_edit_subs.setToolTip(
-            "Редактировать выбранные субтитры в окне «Создать субтитры»: "
-            "текст, тайминг и стиль реплик")
+            "Редактировать субтитры")
         self.btn_edit_subs.setStyleSheet(f"""
             QPushButton {{ background: transparent; border: none; border-radius: 4px; }}
             QPushButton:hover {{ background: {_api.C['surface3']}; }}
@@ -541,13 +527,8 @@ class EditTabLayoutMixin:
         # По умолчанию — «Как в оригинале» (стиль из самих субтитров, ничего не навязываем).
         self.cmb_sub_style.setCurrentIndex(2)
         self.cmb_sub_style.setToolTip(
-            "Стиль субтитров при вшивании в кадр — им же они видны в плеере.\n"
-            "Стиль программы — как у караоке\n"
-            "в генерации паков: шрифт Karaoke Rounded, обводка и тень.\n"
-            "Авто — стиль программы для SRT/VTT и субтитров MP4, у ASS/SSA свой.\n"
-            "Как в программе — стиль программы даже поверх ASS/SSA.\n"
-            "Как в оригинале — собственный стиль ASS/SSA и субтитров MP4;\n"
-            "у SRT/VTT своего стиля нет — им стиль программы, как в превью.")
+            "Как в программе — используется стиль сабов программы.\n"
+            "Как в оригинале — собственный стиль, встроенные в файл сабов.")
         self.cmb_sub_style.setStyleSheet(_combo_css)
         self.cmb_sub_style.setSizeAdjustPolicy(
             _api.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -586,9 +567,7 @@ class EditTabLayoutMixin:
         self.btn_crop_frame.setIconSize(_api.QSize(18, 18))
         self._relax_width(self.btn_crop_frame)
         self.btn_crop_frame.setCheckable(True)
-        self.btn_crop_frame.setToolTip("Кадрировать видео: выделите область на видео — "
-                                       "при «Экспорт» сохранится только она "
-                                       "(требует перекодировки)")
+        self.btn_crop_frame.setToolTip("Кадрировать видео")
         self.btn_crop_frame.toggled.connect(self._toggle_frame_crop)
         self.btn_crop_frame.setEnabled(False)
         # «Эффект проявления»: видео стартует спрятанным (крупные блоки или
@@ -606,11 +585,8 @@ class EditTabLayoutMixin:
         self.btn_pixelize.setIconSize(_api.QSize(18, 18))
         self._relax_width(self.btn_pixelize)
         self.btn_pixelize.setCheckable(True)
-        self.btn_pixelize.setToolTip("Эффект проявления: видео начнётся крупными "
-                                     "«пикселями» или другим эффектом кадров из "
-                                     "генератора паков и постепенно станет чётким "
-                                     "(для угадайки). Применяется при «Экспорт» "
-                                     "(перекодировка)")
+        self.btn_pixelize.setToolTip("Эффект проявления: видео начнётся крупными «пикселями» или другим "
+                                     "эффектом кадров из генератора паков и постепенно станет чётким.")
         self.btn_pixelize.toggled.connect(self._toggle_pixelize)
         self.btn_pixelize.setEnabled(False)
         # ВИДИМОЕ состояние «включено»: make_icon_btn не стилизует :checked, и
@@ -627,7 +603,7 @@ class EditTabLayoutMixin:
         self.btn_save_frame.setIcon(_api.get_icon('fa5s.save'))
         self.btn_save_frame.setIconSize(_api.QSize(20, 20))
         self._relax_width(self.btn_save_frame)
-        self.btn_save_frame.setToolTip("Сохранить текущий кадр в PNG (в папку сохранения)")
+        self.btn_save_frame.setToolTip("Сделать скрин текущего кадра (в папку сохранения)")
         self.btn_save_frame.clicked.connect(self.save_frame)
         self.btn_save_frame.setEnabled(False)   # активна только при загруженном видео
         # «Удалить объект» — покадровое удаление водяного знака/эмодзи с видео тем же
@@ -648,9 +624,7 @@ class EditTabLayoutMixin:
         self.btn_create_subs.setIconSize(_api.QSize(18, 18))
         self._relax_width(self.btn_create_subs)
         self.btn_create_subs.setToolTip(
-            "Создать субтитры: текст, тайминг и позиция на экране "
-            "задаются в отдельном окне. Если сейчас выбрана дорожка "
-            "субтитров — открывает её же на редактирование")
+            "Создать субтитры")
         self.btn_create_subs.clicked.connect(self.create_subtitles)
         self.btn_create_subs.setEnabled(False)
         # «Привязать к объекту» — отслеживание выбранной области (DyHiT/HiT, ONNX;
@@ -661,10 +635,8 @@ class EditTabLayoutMixin:
         self.btn_track_object.setIconSize(_api.QSize(18, 18))
         self._relax_width(self.btn_track_object)
         self.btn_track_object.setToolTip(
-            "Привязать к объекту: обведите движущийся объект (руку, лицо, "
-            "машину) — нейросеть проследит за ним, и выбранный текст или "
-            "картинка поедут вместе с ним. Накладка сразу видна в плеере; "
-            "в файл её вшивает «Экспорт», повторное нажатие — убирает")
+            "Привязать к объекту: обведите движущийся объект — нейросеть проследит за "
+            "ним, и выбранный текст или картинка поедут вместе с ним.")
         self.btn_track_object.clicked.connect(self.track_object_overlay)
         self.btn_track_object.setEnabled(False)
         # «Наложить картинку» — неподвижный логотип/водяной знак/рамка поверх
@@ -676,12 +648,7 @@ class EditTabLayoutMixin:
         self.btn_image_overlay.setIconSize(_api.QSize(18, 18))
         self._relax_width(self.btn_image_overlay)
         self.btn_image_overlay.setToolTip(
-            "Наложить картинку: выберите файл — он ляжет слоем поверх видео. "
-            "Перетаскивайте мышью, тяните за уголки, крутите за «антенну» "
-            "сверху (Shift — шаг 15°), Ctrl+стрелки — точная сдвижка, "
-            "Delete — убрать слой; обрезать саму картинку и задать "
-            "прозрачность — в списке слоёв справа. "
-            "Вшивается при «Экспорт» (перекодировка)")
+            "Добавить картинку")
         self.btn_image_overlay.clicked.connect(self.add_image_overlay)
         self.btn_image_overlay.setEnabled(False)
         self._build_more_actions()
@@ -870,8 +837,7 @@ class EditTabLayoutMixin:
         self.btn_proj_add = _tbtn('fa5s.plus', "Добавить файл в конец проекта\n"
                                   "(или перетащите файл на таймлайн)", self.project_add_file)
         self.btn_proj_shape = _tbtn('fa5s.shapes',
-                                    "Добавить фигуру (плашку над видео с надписью, "
-                                    "квадрат, круг…)", lambda: None)
+                                    "Добавить фигуру", lambda: None)
         shape_menu = _api.QMenu(self.btn_proj_shape)
         shape_menu.addAction("Плашка над видео с надписью…",
                              lambda: self.project_add_shape("rect", "above"))
@@ -885,8 +851,6 @@ class EditTabLayoutMixin:
         self.btn_proj_shape.setMenu(shape_menu)
         self.btn_proj_shape.setStyleSheet(self.btn_proj_shape.styleSheet()
                                           + "QPushButton::menu-indicator { width: 0; }")
-        self.btn_proj_fit = _tbtn('fa5s.expand-arrows-alt', "Весь проект в окне",
-                                  lambda: self.project_timeline.zoom_to_fit())
         # Эффекты и текст проекта просмотр показывает всегда (project_fx).
         self.btn_proj_more = _tbtn('fa5s.ellipsis-h', "Ещё", lambda: None)
         more = _api.QMenu(self.btn_proj_more)
@@ -923,7 +887,7 @@ class EditTabLayoutMixin:
         self.btn_audio_only.setCheckable(True)
         self.btn_audio_only.setFocusPolicy(_api.Qt.FocusPolicy.NoFocus)
         self.btn_audio_only.setToolTip(
-            "Только звук: отключить видео в плеере, чтобы не лагало.\n"
+            "Только звук: отключить видео в плеере.\n"
             "На обрезку и экспорт не влияет — там видео остаётся.")
         self.btn_audio_only.setStyleSheet(self.btn_audio_only.styleSheet() + f"""
             QPushButton:checked {{
@@ -986,10 +950,7 @@ class EditTabLayoutMixin:
         self.btn_export_queue.setFocusPolicy(_api.Qt.FocusPolicy.NoFocus)
         self.btn_export_queue.setFixedHeight(self.btn_cut.maximumHeight())
         self.btn_export_queue.setToolTip(
-            "Добавить в очередь экспорта то, что открыто сейчас (файл, отрезок "
-            "или проект, с текущими настройками). Начнётся, когда закончится "
-            "текущий экспорт.\nСтрелка справа — что ждёт в очереди: снять или "
-            "очистить очередь.")
+            "Добавить в очередь экспорта")
         self.btn_export_queue.clicked.connect(self._enqueue_export)
         self.btn_export_queue.setVisible(False)
         row.addWidget(self.btn_export_queue)

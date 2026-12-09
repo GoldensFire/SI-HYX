@@ -15,12 +15,7 @@ def build_controls(tab, grid, row):
         checkbox = _api.QCheckBox(label)
         checkbox.setChecked(True)
         checkbox.setToolTip(
-            "При автоматическом выборе сначала ReManga и MangaLib, затем "
-            "русские страницы других сайтов, после них английские и украинские. "
-            "Если страницы не нашлись или сайт недоступен, проверяется следующий источник. "
-            "Comix.to и WeebCentral дают английские главы. MangaFire "
-            "поддерживает несколько языков. ReManga и MangaLib дают доступные бесплатные "
-            "русские главы. Явно выбранный язык сохраняется.")
+            "Чем больше источников включено - тем больше будет пулл манги")
         checkbox.toggled.connect(tab._recount)
         saver = getattr(getattr(tab, "main", None), "_save_settings_soon", None)
         if saver:

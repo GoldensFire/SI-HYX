@@ -10,10 +10,7 @@ from cloudflare_art_api import DEFAULT_MODEL, MODELS, MODEL_HINTS
 def build_controls(tab):
     tab.chk_ai_art = _api.QCheckBox("ИИ-арты")
     tab.chk_ai_art.setToolTip(
-        "Добавляет вопросы с артом по названию аниме. Тайтлы выбираются "
-        "случайно из выбранной базы или списков с учётом фильтров пака. "
-        "Только ТВ-сериалы, только первый сезон. "
-        "В ответе — исходное название аниме.")
+        "Добавляет ИИ-арты (модель FLUX), не рабочая штука.")
     tab.box_ai_art = _api.SettingsBox()
     layout = _api.QGridLayout(tab.box_ai_art)
     layout.setContentsMargins(16, 0, 0, 0)

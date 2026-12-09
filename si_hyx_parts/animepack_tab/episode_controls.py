@@ -6,9 +6,7 @@ from si_hyx_parts.animepack.episode_caption_policy import mode
 def build_controls(tab):
     tab.chk_episode = api.QCheckBox("Отрывки серий")
     tab.chk_episode.setToolTip(
-        "Случайные 15 секунд из существующей серии выбранного аниме. "
-        "AnimeLIB, AnimeGO, YummyAnime → Anizone, Anikoto, KAA, AnimeGG, AniWaves. Проверенное качество, "
-        "сжатие в 720p; японская озвучка, без опенингов и эндингов.")
+        "Добавляет рандомные моменты из аниме")
     tab.box_episode = api.SettingsBox()
     layout = api.QGridLayout(tab.box_episode)
     layout.setContentsMargins(16, 0, 0, 0)
@@ -20,9 +18,7 @@ def build_controls(tab):
                          ("Русские предпочтительны", "preferred")):
         tab.cb_episode_subtitles.addItem(label, value)
     tab.cb_episode_subtitles.setToolTip(
-        "Обязательные RU: только русская дорожка самого видео или её перевод. "
-        "Предпочтительные RU: допускаются проверенные английские сабы. "
-        "Без RU: отдельная русская дорожка не вшивается; встроенные RU исключаются.")
+        "")
     layout.addWidget(tab._lab("Субтитры"), 0, 0)
     layout.addWidget(tab.cb_episode_subtitles, 0, 1)
     crf = api.QSpinBox()
@@ -46,8 +42,8 @@ def build_controls(tab):
     tab.chk_episode_scene = api.QCheckBox("Проверять сцену и субтитры")
     tab.chk_episode_scene.setChecked(True)
     tab.chk_episode_scene.setToolTip(
-        "Проверка готового ролика: японский разговор, нужный язык сабов, без OP/ED и титров. "
-        "Неудачный участок заменяется. Требуется ключ Gemini.")
+        "Проверка отрывка: нужный язык сабов, без OP/ED и титров. Неудачный "
+        "отрывок заменяется. Требуется ключ Gemini.")
     layout.addWidget(tab.chk_episode_scene, 5, 0, 1, 2)
     def selected(_index):
         tab.chk_episode_ru.setChecked(tab.cb_episode_subtitles.currentData() != "none")

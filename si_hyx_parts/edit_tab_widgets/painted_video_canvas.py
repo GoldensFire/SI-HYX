@@ -293,6 +293,13 @@ class _PaintedVideoCanvas(_api.QWidget):
             nt = min(max(t + dy, 0.0), 1.0 - bh)
             self._crop_norm = _api.QRectF(nl, nt, bw, bh)
             return
+        if d == 'new':
+            ax, ay = self._crop_anchor.x(), self._crop_anchor.y()
+            x = min(max(npt.x(), 0.0), 1.0)
+            y = min(max(npt.y(), 0.0), 1.0)
+            self._crop_norm = _api.QRectF(
+                min(ax, x), min(ay, y), abs(x - ax), abs(y - ay))
+            return
         x = min(max(npt.x(), 0.0), 1.0)
         y = min(max(npt.y(), 0.0), 1.0)
         if 'l' in d: l = min(x, r - minsz)
@@ -706,10 +713,10 @@ class _PaintedVideoCanvas(_api.QWidget):
         if self._trk is not None and not self._crop_mode:
             if ev.key() == _api.Qt.Key.Key_Escape:
                 self.trackCancelled.emit(); ev.accept(); return
-        if self._crop_mode and self.has_crop():
+        if self._crop_mode:
             if ev.key() == _api.Qt.Key.Key_Escape:
                 self.cancel_crop(); ev.accept(); return
-            if ev.key() in (_api.Qt.Key.Key_Return, _api.Qt.Key.Key_Enter):
+            if self.has_crop() and ev.key() in (_api.Qt.Key.Key_Return, _api.Qt.Key.Key_Enter):
                 self.apply_crop(); ev.accept(); return
         super().keyPressEvent(ev)
 
@@ -883,21 +890,32 @@ class _PaintedVideoCanvas(_api.QWidget):
     def mousePressEvent(self, ev):
         if (self._crop_mode and ev.button() == _api.Qt.MouseButton.LeftButton
                 and self._has_frame()):
-            handle = self._crop_handle_at(ev.position())
+            pos = ev.position()
+            vr = _api.QRectF(self.video_rect())
+            handle = self._crop_handle_at(pos)
             if handle is not None:
                 # Захватили ручку/тело существующей рамки — тянем её.
                 self._crop_drag = handle
-                self._crop_anchor = self._widget_to_norm(ev.position(), clamp=False)
+                self._crop_anchor = self._widget_to_norm(pos, clamp=False)
                 self._crop_start_rect = _api.QRectF(self._crop_norm)
-            else:
-                # Клик вне рамки — рисуем НОВУЮ рамку от этой точки (тянем угол br).
-                n = self._widget_to_norm(ev.position())
+                self.setCursor(self._crop_cursor(self._crop_drag))
+            elif vr.contains(pos):
+                # Клик по видео (без рамки или вне текущей рамки) — сразу
+                # выделяем/рисуем новую рамку с этой точки; короткий клик без
+                # протяжки на release выделит весь кадр.
+                n = self._widget_to_norm(pos)
                 if n is not None:
                     self._crop_norm = _api.QRectF(n.x(), n.y(), 0.0, 0.0)
-                    self._crop_drag = 'br'
+                    self._crop_drag = 'new'
                     self._crop_anchor = n
                     self._crop_start_rect = _api.QRectF(self._crop_norm)
-            self.setCursor(self._crop_cursor(self._crop_drag))
+                self.setCursor(self._crop_cursor(self._crop_drag))
+            else:
+                # Клик по пустой области вне видео — снимаем выделение, оставаясь
+                # в режиме кадрирования (клик по видео снова выделит его).
+                self._crop_norm = None
+                self._crop_drag = None
+                self.setCursor(_api.Qt.CursorShape.ArrowCursor)
             self._update_crop_buttons()
             self.update()
             ev.accept()
@@ -940,8 +958,14 @@ class _PaintedVideoCanvas(_api.QWidget):
                     self.update()
                 ev.accept()
                 return
-            # Без зажатой кнопки — курсор подсказывает доступную ручку.
-            self.setCursor(self._crop_cursor(self._crop_handle_at(ev.position())))
+            # Без зажатой кнопки — курсор подсказывает доступную ручку; вне
+            # видео без ручки — обычная стрелка (там клик снимает выделение).
+            pos = ev.position()
+            handle = self._crop_handle_at(pos)
+            if handle is not None or _api.QRectF(self.video_rect()).contains(pos):
+                self.setCursor(self._crop_cursor(handle))
+            else:
+                self.setCursor(_api.Qt.CursorShape.ArrowCursor)
             ev.accept()
             return
         if self._ovl_edit and self._ovls and self._has_frame():

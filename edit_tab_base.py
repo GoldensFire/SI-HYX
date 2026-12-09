@@ -174,21 +174,30 @@ def run_ffprobe(path):
     return data
 
 def time_to_s(hms_str: str) -> float:
-    parts = [p for p in hms_str.split(':') if p]
-    if not parts:
-        return 0.0
-    try:
-        partsf = [float(p) for p in parts]
-    except Exception:
-        return 0.0
-    if len(partsf) == 3:
-        h, m, s = partsf
-        return h * 3600 + m * 60 + s
-    elif len(partsf) == 2:
-        m, s = partsf
-        return m * 60 + s
-    else:
-        return partsf[0]
+    if not isinstance(hms_str, str):
+        raise ValueError("Некорректное время")
+    raw = hms_str.strip()
+    if not raw:
+        raise ValueError("Пустое время")
+    parts = raw.split(':')
+    if not (1 <= len(parts) <= 3):
+        raise ValueError(f"Некорректный формат времени: {hms_str!r}")
+    for p in parts[:-1]:
+        p = p.strip()
+        if not p or not p.isdigit():
+            raise ValueError(f"Некорректное время: {hms_str!r}")
+    sec_str = parts[-1].strip()
+    if (not sec_str or sec_str.startswith(('+', '-')) or '_' in sec_str
+            or (',' in sec_str and '.' in sec_str)):
+        raise ValueError(f"Некорректные секунды: {hms_str!r}")
+    sec = float(sec_str.replace(',', '.'))
+    if not math.isfinite(sec) or sec < 0.0:
+        raise ValueError(f"Некорректные секунды: {hms_str!r}")
+    if len(parts) == 3:
+        return int(parts[0].strip()) * 3600 + int(parts[1].strip()) * 60 + sec
+    if len(parts) == 2:
+        return int(parts[0].strip()) * 60 + sec
+    return sec
 
 def s_to_time(seconds: float) -> str:
     if seconds is None:
@@ -196,10 +205,11 @@ def s_to_time(seconds: float) -> str:
     s = float(seconds)
     if not math.isfinite(s) or s < 0:
         return "00:00:00.000"
-    h = int(s // 3600)
-    m = int((s % 3600) // 60)
-    sec = s - h * 3600 - m * 60
-    return f"{h:02d}:{m:02d}:{sec:06.3f}"
+    total_ms = int(round(s * 1000.0))
+    total_s, ms = divmod(total_ms, 1000)
+    h, rem = divmod(total_s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{sec:02d}.{ms:03d}"
 
 def s_to_clock(seconds: float) -> str:
     """Короткая метка времени внутри отрезка: «мм:сс.сс» (с часами — «ч:мм:сс.сс»),

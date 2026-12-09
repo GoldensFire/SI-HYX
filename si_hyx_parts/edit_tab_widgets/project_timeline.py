@@ -935,9 +935,7 @@ class ProjectTimeline(_api.QWidget):
             p.drawText(QRectF(self.HEADER_W + 12, self.RULER_H, w - self.HEADER_W - 24,
                               h - self.RULER_H),
                        int(_api.Qt.AlignmentFlag.AlignVCenter | _api.Qt.AlignmentFlag.AlignLeft),
-                       "Откройте или перетащите сюда файл — он ляжет на дорожку целиком.  "
-                       "Ctrl+B — разрезать,  Shift+C / Shift+V — обрезать начало/конец до "
-                       "плейхеда,  Delete — удалить.")
+                       "Откройте или перетащите сюда файл")
         p.restore()
         self._paint_ruler(p, w)
         self._paint_headers(p, rows)

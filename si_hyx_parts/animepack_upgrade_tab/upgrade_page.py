@@ -129,19 +129,19 @@ class _UpgradePage(_api.QWidget):
         self.lbl_pack_name.setTextInteractionFlags(
             _api.Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lbl_pack_name.setStyleSheet(
-            f"color:{_api.C['text']}; font-size:24px; font-weight:800;")
+            f"background:transparent; color:{_api.C['text']}; font-size:24px; font-weight:800;")
         v.addWidget(self.lbl_pack_name)
 
         self.lbl_pack_author = _api.QLabel()
         self.lbl_pack_author.setWordWrap(True)
         self.lbl_pack_author.setStyleSheet(
-            f"color:{_api.C['accent']}; font-size:14px;")
+            f"background:transparent; color:{_api.C['accent']}; font-size:14px;")
         v.addWidget(self.lbl_pack_author)
 
         self.lbl_pack_meta = _api.QLabel()
         self.lbl_pack_meta.setWordWrap(True)
         self.lbl_pack_meta.setStyleSheet(
-            f"color:{_api.C['text3']}; font-size:12px;")
+            f"background:transparent; color:{_api.C['text3']}; font-size:12px;")
         v.addWidget(self.lbl_pack_meta)
 
         self.lbl_pack_themes = _api.QLabel()
@@ -149,7 +149,7 @@ class _UpgradePage(_api.QWidget):
         self.lbl_pack_themes.setTextFormat(_api.Qt.TextFormat.RichText)
         self.lbl_pack_themes.setAlignment(_api.Qt.AlignmentFlag.AlignTop)
         self.lbl_pack_themes.setStyleSheet(
-            f"color:{_api.C['text2']}; font-size:13px;")
+            f"background:transparent; color:{_api.C['text2']}; font-size:13px;")
         v.addWidget(self.lbl_pack_themes)
         v.addStretch(1)
         box.setWidget(inner)
@@ -166,9 +166,11 @@ class _UpgradePage(_api.QWidget):
         if not self._siq:
             self.lbl_pack_name.setText("Пак не выбран")
             self.lbl_pack_author.setText("")
+            self.lbl_pack_author.setVisible(False)
             self.lbl_pack_meta.setText(
                 "Нажмите «Выбрать .siq…» справа или перетащите файл сюда мышью.")
             self.lbl_pack_themes.setText("")
+            self.lbl_pack_themes.setVisible(False)
             return
         base = _api.os.path.splitext(_api.os.path.basename(self._siq))[0]
         try:
@@ -176,12 +178,15 @@ class _UpgradePage(_api.QWidget):
         except Exception as e:  # noqa: BLE001 — битый файл тоже надо показать
             self.lbl_pack_name.setText(base)
             self.lbl_pack_author.setText("")
+            self.lbl_pack_author.setVisible(False)
             self.lbl_pack_meta.setText(f"Пак не читается: {e}")
             self.lbl_pack_themes.setText("")
+            self.lbl_pack_themes.setVisible(False)
             return
         self.lbl_pack_name.setText(info.name or base)
         self.lbl_pack_author.setText(f"Автор: {info.author}" if info.author
                                      else "Автор не указан")
+        self.lbl_pack_author.setVisible(True)
         bits = [f"{info.questions} вопрос(ов)", f"{len(info.themes)} тем"]
         if info.specials:
             bits.append(f"спецвопросов: {info.specials}")
@@ -191,6 +196,7 @@ class _UpgradePage(_api.QWidget):
             bits.append(f"формат {info.version}")
         self.lbl_pack_meta.setText(" · ".join(bits))
         self.lbl_pack_themes.setText(self._themes_html(info))
+        self.lbl_pack_themes.setVisible(True)
 
     def _themes_html(self, info) -> str:
         """Темы пака по раундам. Раунд подписывается, только если их несколько:
@@ -291,27 +297,16 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(True)
         grp.setToolTip(
-            "Вопросы со ставкой, с секретом, для себя, для всех и для всех со "
-            "ставкой становятся обычными: сам вопрос, ответы и цена остаются на "
-            "месте, снимается только особый режим.\n"
-            "Названия типов — те же, какими их зовёт SIQuester.\n"
-            "Понимает оба формата: и старый v4 (<type name=\"cat\">), и v5 "
-            "SIGame 7 (type=\"secret\" плюс параметры темы/цены/режима выбора).")
+            "Убирает все спецвопросы из пака")
         self.grp_specials = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
         self.chk_no_question = _api.QCheckBox("Трогать и «с секретом без вопроса»")
         self.chk_no_question.setToolTip(
-            "«С секретом без вопроса» (secretNoQuestion) — это выдача денег "
-            "сразу, самого вопроса в нём нет. Обычным он станет пустым, поэтому "
-            "по умолчанию такие вопросы остаются как есть (о каждом пишется в "
-            "отчёт).")
+            "«С секретом без вопроса» (secretNoQuestion) — это выдача баллов сразу, "
+            "самого вопроса в нём нет. Обычным он станет пустым, поэтому по умолчанию "
+            "такие вопросы остаются как есть (о каждом пишется в отчёт).")
         g.addWidget(self.chk_no_question, r, 0, 1, 2)
-        r += 1
-        g.addWidget(self._hint(
-            "Вопросы, у которых вообще нет содержимого, здесь пропускаются в "
-            "любом случае: обычным делать нечего. Их убирает «Удалить пустые "
-            "вопросы»."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
@@ -321,75 +316,48 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(True)
         grp.setToolTip(
-            f"Если правильный ответ похож на название {self.what}, оно ищется "
-            f"на {self.source_name}, и в ответ дописываются остальные его "
-            f"названия — ровно как это делает «Генерация аниме-пака».\n"
-            "Иероглифика не берётся вовсе: ведущему её не прочитать, игроку "
-            "не набрать.")
+            f"Если правильный ответ похож на название {self.what}, оно ищется на {self.source_name}, и в ответ дописываются остальные его названия.")
         self.grp_titles = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
         self.chk_strict = _api.QCheckBox("Только точное совпадение названия")
         self.chk_strict.setChecked(True)
         self.chk_strict.setToolTip(
-            "Варианты дописываются, только когда одно из названий тайтла "
-            "совпало с ответом слово в слово (регистр и знаки не в счёт).\n"
-            "Опечатка в букву-другую сюда всё равно входит — «Gokukoku no "
-            "Brunhildr» это «Brynhildr», а не другой тайтл. Слов при этом "
-            "должно быть поровну, а номера сезонов совпадать точно: «Sword Art "
-            "Online II» и «III» отличаются одним символом, но это разное.\n"
-            "Снимите — засчитается и просто близкое название, но тогда чужой "
-            "ответ может утащить варианты постороннего тайтла (например, "
-            "сиквела).")
+            "Варианты дописываются, только когда одно из названий тайтла совпало с "
+            "ответом слово в слово (регистр и знаки не в счёт).")
         g.addWidget(self.chk_strict, r, 0, 1, 2)
         r += 1
         self.chk_other_answers = _api.QCheckBox("Искать по всем вариантам ответа")
         self.chk_other_answers.setChecked(True)
         self.chk_other_answers.setToolTip(
-            "Тайтл ищется не только по первой строке ответа, но и по остальным "
-            "— а первая ещё и без песни за тире («Эхо террора - Trigger» → "
-            "«Эхо террора»).\n"
-            "На живом паке без этого не опознавался каждый третий ответ: "
-            "голое название там лежит второй строкой. Ищем до первого "
-            "попадания, так что на опознанных ответах лишних запросов нет.")
+            "Тайтл ищется не только по первой строке ответа, но и по остальным")
         g.addWidget(self.chk_other_answers, r, 0, 1, 2)
         r += 1
         self.chk_fix_case = _api.QCheckBox("Исправлять написание названия")
         self.chk_fix_case.setChecked(True)
         self.chk_fix_case.setToolTip(
-            f"Ответ переписывается так, как название написано на "
-            f"{self.source_name}: в паке «наруто» — станет «Наруто».\n"
-            "Меняется ТОЛЬКО регистр букв и только при точном совпадении: "
-            "иначе это был бы уже другой ответ, а не другое написание.")
+            f"Исправляет регистр так, как название написано на {self.source_name}: в паке «наруто» — станет «Наруто».")
         g.addWidget(self.chk_fix_case, r, 0, 1, 2)
         r += 1
         self.chk_poster = _api.QCheckBox(f"Ставить постер {self.what} в ответ")
         self.chk_poster.setChecked(True)
         self.chk_poster.setToolTip(
-            f"В ответ кладётся постер с {self.source_name} — так же, как это "
-            "делает «Генерация аниме-пака» (AVIF, три секунды на экране).\n"
-            "Только при точном совпадении названия и только если своей картинки "
-            "в ответе ещё нет. Один тайтл — один файл на весь пак.")
+            f"В ответ кладётся постер с {self.source_name}.\n"
+            f"Только при точном совпадении названия и только если своей картинки в ответе ещё нет.")
         g.addWidget(self.chk_poster, r, 0, 1, 2)
         r += 1
         self.chk_book_themes = _api.QCheckBox("Манга и ранобэ — искать книгу")
         self.chk_book_themes.setChecked(True)
         self.chk_book_themes.setToolTip(
-            "Если в названии темы написано «манга», «манхва» или «ранобэ» "
-            "(и латиницей тоже — «Manga»), ответ ищется по книгам, а не по "
-            "аниме: обложка аниме в таком вопросе неверна, а у части ответов "
-            "аниме нет вовсе («Soul Cartel», «Noblesse» — манхва).\n"
-            "Книга не нашлась — названия всё равно доищутся по аниме, но "
-            "обложка из него уже не берётся.")
+            "Если в названии темы написано «манга», «манхва» или «ранобэ» ответ "
+            "ищется по книгам, а не по аниме.\n"
+            "Книга не нашлась — названия всё равно доищутся по аниме, но обложка из "
+            "него уже не берётся.")
         self.chk_characters = _api.QCheckBox("Не путать персонажа с тайтлом")
         self.chk_characters.setChecked(True)
         self.chk_characters.setToolTip(
             "Если ответ похож на имя героя (латиница в одно-три слова — «Mumei», "
-            "«Teto Kasane»), он проверяется по базе персонажей Shikimori. Имя "
-            "совпало точно — вопрос не трогается вовсе: спрашивали персонажа, а "
-            "не аниме.\n"
-            "Лишний запрос уходит только на такие ответы, и о каждом пропущенном "
-            "пишется в таблицу.")
+            "«Teto Kasane»), он проверяется по базе персонажей Shikimori.")
         g.addWidget(self.chk_book_themes, r, 0, 1, 2)
         r += 1
         g.addWidget(self.chk_characters, r, 0, 1, 2)
@@ -397,48 +365,24 @@ class _UpgradePage(_api.QWidget):
         self.chk_generator_answers = _api.QCheckBox("Ответ как в генераторе")
         self.chk_generator_answers.setChecked(False)
         self.chk_generator_answers.setToolTip(
-            "Трогать только те ответы, которые на 100 % совпали с названием "
-            f"тайтла на {self.source_name} (без опечаток), — в том числе "
-            "записанные как у генератора: «Название (год) OP1 — 『Песня』», "
-            "«Название (год) — 『Персонаж』» или два имени через «/».\n"
-            "Такому ответу, как в «Генерации аниме-пака», дописываются остальные "
-            "названия (последним — основное русское), в первый ответ — «(год)», "
-            "если года там нет, а ведущему устно — «Автор — 『…』 · Рейтинг "
-            "MAL — 『…』». Если в устном ответе уже есть «Исполнитель» или "
-            "«Исполнитель оригинала», автор не дублируется — в ту же реплику "
-            "дописывается только рейтинг MAL.\n"
-            "В вопросах с двумя и более ответами дописываются только автор и "
-            "рейтинг MAL; варианты названий и год не трогаются.")
+            f"Трогает только те ответы, которые совпали с названием тайтла на {self.source_name}.\n"
+            f"Такому ответу дописываются дополнительные варианты названия, в первый ответ — «(год)», устным текстом — кто автор и рейтинг тайтла на MAL.\n"
+            f"В вопросах с двумя и более ответами дописываются только автор и рейтинг MAL; варианты названий и год не трогаются.")
         g.addWidget(self.chk_generator_answers, r, 0, 1, 2)
-        r += 1
-        g.addWidget(self._hint(
-            "Дописываются все названия сразу: ромадзи, английское, "
-            "лицензионное, синонимы и русское."),
-            r, 0, 1, 2)
         r += 1
         self.sp_max_variants = _api.QSpinBox(); self.sp_max_variants.setRange(1, 50)
         self.sp_max_variants.setValue(8)
         self.sp_max_variants.setToolTip(
-            "Потолок дописанных строк на один ответ. У популярных тайтлов "
-            "синонимов бывает под два десятка, и весь список в ответе читать "
-            "невозможно.")
+            "Количество вариантов ответа, что добавляется в вопрос")
         g.addWidget(self._lab("Не больше вариантов"), r, 0)
         g.addWidget(self.sp_max_variants, r, 1)
         r += 1
         self.sp_min_len = _api.QSpinBox(); self.sp_min_len.setRange(1, 20)
         self.sp_min_len.setValue(3)
         self.sp_min_len.setToolTip(
-            f"Ответы короче этого на {self.source_name} не ищутся вовсе: «Да», "
-            f"«1945» и прочее к {self.what} отношения не имеют, а запрос на "
-            f"каждый такой ответ — это лишние секунды.")
+            f"Ответы короче этого на {self.source_name} не ищутся вовсе: «Да», «1945» и прочее к {self.what} отношения не имеют")
         g.addWidget(self._lab("Ответ длиннее, символов"), r, 0)
         g.addWidget(self.sp_min_len, r, 1)
-        r += 1
-        g.addWidget(self._hint(
-            f"Один и тот же тайтл спрашивается ровно раз на пак. "
-            f"{self.source_name} отвечает не быстрее пяти раз в секунду — на "
-            f"паке из полусотни разных названий это примерно полминуты."),
-            r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
@@ -448,13 +392,9 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(True)
         grp.setToolTip(
-            "Если один и тот же короткий текстовый блок стоит в КАЖДОМ вопросе "
-            "темы («Назвать аниме»), он оттуда убирается: за ним всё равно идёт "
-            "скрин или отрывок, и так понятно, что назвать надо аниме, а на "
-            "экране это лишние секунды на каждом вопросе.\n"
-            "Понимает оба формата: v5 (<item> в параметре вопроса) и v4 (<atom> "
-            "сценария до маркера ответа). Вопрос без содержимого не остаётся "
-            "никогда: если убирать пришлось бы всё, вопрос не трогается.")
+            "Если один и тот же текстовый блок стоит в КАЖДОМ вопросе темы (например "
+            "«Назвать аниме»), он оттуда убирается: и так понятно, что назвать надо "
+            "аниме и не надо блять повторять это из вопроса в вопрос.")
         self.grp_repeats = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
@@ -472,66 +412,35 @@ class _UpgradePage(_api.QWidget):
         self.chk_known_labels = _api.QCheckBox("Убирать известные подписи")
         self.chk_known_labels.setChecked(True)
         self.chk_known_labels.setToolTip(
-            "Закрытый список знакомых подписей — «Назвать аниме», «Назвать "
-            "персонажа», «Назвать фильм», «Назвать песню» и подобные — "
-            "убирается и тогда, когда в одном вопросе темы такой подписи нет.\n"
-            "Правило «в КАЖДОМ вопросе» на живых паках спотыкается: в теме "
-            "«Hayami Saori» из «Anime by Hinoriku 6» «Назвать персонажа» стоит "
-            "в семи вопросах из восьми, а восьмой спрашивает совсем другое — "
-            "и подпись оставалась во всех семи.\n"
-            "Вопрос без содержимого тут тоже не остаётся: если убрать пришлось "
-            "бы всё, вопрос не трогается.")
+            "«Назвать аниме», «Назвать персонажа», «Назвать фильм», «Назвать песню» и "
+            "подобные — убирается и тогда, когда в одном вопросе темы такой подписи "
+            "нет.")
         g.addWidget(self.chk_known_labels, r, 0, 1, 2)
-        r += 1
-        g.addWidget(self._hint(
-            "Тема из одного вопроса не в счёт: «в каждом» там значит «в "
-            "единственном». Убирается только текст — картинки, звук и ролики "
-            "остаются на месте."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
     # ── группа «Текст под звук» ───────────────────────────────────────────
-    def _group_merge(self) -> _api.QGroupBox:
-        grp = _api.QGroupBox("Текст под звук")
-        grp.setCheckable(True)
-        grp.setChecked(True)
-        grp.setToolTip(
+    def _group_merge(self) -> _api.QCheckBox:
+        chk = _api.QCheckBox("Текст под звук")
+        chk.setObjectName("upgrade_toggle")
+        chk.setChecked(True)
+        chk.setToolTip(
             "Если в вопросе идёт текстовый блок, а сразу за ним отрывок, текст "
-            "включается ОДНОВРЕМЕННО со звуком — то самое «Объединить со "
-            "следующим (играть одновременно)» из SIQuester.\n"
-            "Без этого игра сначала держит текст на экране по таймеру и только "
-            "потом включает музыку, хотя текст там как раз подпись к ней.\n"
-            "Понимает оба формата: v5 (waitForFinish у <item>) и v4 (time=\"-1\" "
-            "у <atom>). Ни новых блоков, ни параметров при этом не заводится — "
-            "правится то, что в вопросе уже есть.")
-        self.grp_merge = grp
-        g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
-        g.addWidget(self._hint(
-            "Там, где автор уже включил одновременное воспроизведение, ничего "
-            "не меняется. Картинки и ролики не в счёт: правило только про "
-            "текст перед звуком."), 0, 0, 1, 2)
-        g.setColumnStretch(1, 1)
-        return grp
+            "включается ОДНОВРЕМЕННО со звуком — то самое «Объединить со следующим "
+            "(играть одновременно)» из SIQuester.")
+        self.grp_merge = chk
+        return chk
 
     # ── группа «Пустые вопросы» ───────────────────────────────────────────
-    def _group_empty(self) -> _api.QGroupBox:
-        grp = _api.QGroupBox("Удалить пустые вопросы")
-        grp.setCheckable(True)
-        grp.setChecked(True)
-        grp.setToolTip(
-            "Вопросы, в которых нет ничего — ни текста, ни картинки, ни звука, "
-            "ни ролика, — выкидываются из пака целиком.\n"
-            "Ответ не в счёт: играть в такой вопрос всё равно нечем, на экране "
-            "пустота, сколько бы вариантов ответа под ним ни лежало.\n"
-            "Тема, оставшаяся совсем без вопросов, убирается следом за ними.")
-        self.grp_empty = grp
-        g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
-        g.addWidget(self._hint(
-            "Каждый удалённый вопрос попадает в таблицу правок — видно, что "
-            "именно ушло. Если пустыми выглядят ВСЕ вопросы пака, не трогается "
-            "ни один: пустой пак игре не открыть."), 0, 0, 1, 2)
-        g.setColumnStretch(1, 1)
-        return grp
+    def _group_empty(self) -> _api.QCheckBox:
+        chk = _api.QCheckBox("Удалить пустые вопросы")
+        chk.setObjectName("upgrade_toggle")
+        chk.setChecked(True)
+        chk.setToolTip(
+            "Вопросы, в которых нет ничего — ни текста, ни картинки, ни звука, ни "
+            "ролика, — выкидываются из пака целиком, потому что это сломанный вопрос.")
+        self.grp_empty = chk
+        return chk
 
     # ── группа «Картинки» ─────────────────────────────────────────────────
     def _group_images(self) -> _api.QGroupBox:
@@ -539,11 +448,7 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(True)
         grp.setToolTip(
-            "Картинки в паке тяжелее порога пережимаются в AVIF под лимит — тем "
-            "же кодированием и с теми же быстрыми настройками, что в «Генерации "
-            "аниме-пака» (libaom, tune=iq, подбор CQ, сторона не больше 1280).\n"
-            "Ссылки в content.xml переводятся на новое имя файла, всё остальное "
-            "медиа копируется как есть. GIF и уже готовый AVIF не трогаются.")
+            "Картинки в паке тяжелее порога сжимаются")
         self.grp_images = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
@@ -579,11 +484,6 @@ class _UpgradePage(_api.QWidget):
             "чуть качественнее. Восьмёрка стоит и в генераторе паков.")
         g.addWidget(self._lab("Скорость (0–8)"), r, 0)
         g.addWidget(self.sp_img_speed, r, 1)
-        r += 1
-        g.addWidget(self._hint(
-            "Кодирование идёт с низким приоритетом процесса — работать за "
-            "компьютером оно не мешает. Картинка, которая после сжатия не стала "
-            "легче, остаётся исходной."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
@@ -593,13 +493,7 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(True)
         grp.setToolTip(
-            "Дорожки в паке тяжелее порога перекодируются в opus — тем же "
-            "кодером и с теми же настройками, что во вкладке «Обработка» "
-            "(libopus, переменный битрейт).\n"
-            "Битрейт исходника сначала спрашивается у ffprobe: если он и так не "
-            "выше выбранного, файл не трогается вовсе — перекод только испортил "
-            "бы звук, ничего не выиграв.\n"
-            "Громкость не трогается: в готовом паке её уже выставил автор.")
+            "Аудио тяжелее порога сжимается")
         self.grp_audio = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
@@ -627,15 +521,7 @@ class _UpgradePage(_api.QWidget):
         r += 1
         self.chk_aud_norm = _api.QCheckBox("Нормализовать громкость (loudnorm)")
         self.chk_aud_norm.setToolTip(
-            "Тот же loudnorm и с теми же тремя числами, что во вкладке "
-            "«Обработка»: целевая громкость (LUFS), допустимый разброс (LRA) и "
-            "потолок пиков (TP).\n"
-            "Выключено по умолчанию: в ЧУЖОМ паке громкость уже выставил автор, "
-            "и двигать её вслепую нельзя.\n"
-            "Включённая, она снимает обе оговорки «не трогаю»: дорожка "
-            "перекодируется, даже если и так не богаче выбранного битрейта и "
-            "даже если легче не станет, — иначе нормализовать было бы нечего.\n"
-            "Звук роликов нормализуется той же настройкой.")
+            "")
         g.addWidget(self.chk_aud_norm, r, 0, 1, 2)
         r += 1
         norm_row = _api.QHBoxLayout()
@@ -663,11 +549,6 @@ class _UpgradePage(_api.QWidget):
             norm_row.addWidget(widget)
         norm_row.addStretch(1)
         g.addLayout(norm_row, r, 0, 1, 2)
-        r += 1
-        g.addWidget(self._hint(
-            "Ссылки в content.xml переводятся на новое имя файла (.opus), "
-            "остальное медиа копируется как есть. Дорожка, которая после "
-            "перекода не стала легче, остаётся исходной."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         self.chk_aud_norm.toggled.connect(self._refresh_norm_enabled)
         self._refresh_norm_enabled(self.chk_aud_norm.isChecked())
@@ -684,15 +565,7 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(False)
         grp.setToolTip(
-            "Ролики в паке перекодируются в AV1 — тем же кодером и с теми же "
-            "флагами, что во вкладке «Обработка» и в генераторе паков "
-            "(libsvtav1, keyint=-1 и scd=1: ключевые кадры только на сменах "
-            "сцены). Звук ролика идёт в opus на том же битрейте и с той же "
-            "нормализацией, что дорожки пака.\n"
-            "Выключено по умолчанию НАРОЧНО, в отличие от остальных функций: "
-            "перекод ролика идёт минутами, а с галочкой «не в AV1» под него "
-            "попадает вообще всё видео пака.\n"
-            "Ролик, который после перекода не стал легче, остаётся исходным.")
+            "Видео тяжелее порога сжимаются")
         self.grp_video = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
@@ -711,21 +584,16 @@ class _UpgradePage(_api.QWidget):
         self.chk_vid_non_av1 = _api.QCheckBox("Сжимать и всё, что не в AV1")
         self.chk_vid_non_av1.setChecked(True)
         self.chk_vid_non_av1.setToolTip(
-            "Лёгкие ролики тоже перекодируются, если кодек у них отличается от "
-            "AV1: mp4 с H.264 из чужого пака в AV1 худеет вдвое-втрое даже без "
-            "ужимания разрешения.\n"
-            "Кодек виден только после распаковки (ffprobe читает файл, а не "
-            "запись архива), поэтому с этой галочкой из пака достаётся каждый "
-            "ролик — на паке с десятком роликов это заметное время.\n"
-            "Ролик, который уже в AV1 и легче порога, не трогается.")
+            "Если кодек отличается от AV1(наиболее эффективный кодек) - то "
+            "перекодируется в AV1, даже если по весу ниже порога.")
         g.addWidget(self.chk_vid_non_av1, r, 0, 1, 2)
         r += 1
         self.sp_vid_crf = _api._no_wheel(_api.QSpinBox())
         self.sp_vid_crf.setRange(1, 63)
         self.sp_vid_crf.setValue(_api.UpgradeSettings().video_crf)
         self.sp_vid_crf.setToolTip(
-            "Качество AV1 (CRF): больше — легче и хуже. 45 стоит и в "
-            "генераторе паков — для ролика на экране SIGame этого хватает.")
+            "CRF — качество (меньше = качественнее, но больше файл. Рекомендуется "
+            "40-45. Может принимать значения от 1 до 63)")
         g.addWidget(self._lab("CRF (1–63)"), r, 0)
         g.addWidget(self.sp_vid_crf, r, 1)
         r += 1
@@ -733,8 +601,8 @@ class _UpgradePage(_api.QWidget):
         self.sp_vid_preset.setRange(0, 13)
         self.sp_vid_preset.setValue(_api.UpgradeSettings().video_preset)
         self.sp_vid_preset.setToolTip(
-            "Пресет libsvtav1: 13 — самый быстрый, 0 — самый медленный и чуть "
-            "качественнее. Тринадцать стоит и в генераторе паков.")
+            "Preset — скорость кодирования (0 медленно и качественно … 13 быстро, но "
+            "страдает качество (Рекомендуется 1, если позволяет процессор)).")
         g.addWidget(self._lab("Пресет (0–13)"), r, 0)
         g.addWidget(self.sp_vid_preset, r, 1)
         r += 1
@@ -743,16 +611,9 @@ class _UpgradePage(_api.QWidget):
             self.cb_vid_height.addItem("Исходное" if not height else f"{height}p",
                                        height)
         self.cb_vid_height.setToolTip(
-            "До какой высоты ужимать кадр. Ролик только уменьшается: 480p не "
-            "растянется до 1080p, сколько ни выбирай.")
+            "До какой высоты ужимать кадр")
         g.addWidget(self._lab("Разрешение"), r, 0)
         g.addWidget(self.cb_vid_height, r, 1)
-        r += 1
-        g.addWidget(self._hint(
-            "Ссылки в content.xml переводятся на новое имя файла (.mp4). "
-            "Ролики кодируются по одному: libsvtav1 и сам занимает все ядра. "
-            "Битрейт звука и нормализацию ролик берёт из «Сжать тяжёлое "
-            "аудио» — своих у него нет, чтобы пак звучал ровно."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
@@ -762,53 +623,28 @@ class _UpgradePage(_api.QWidget):
         grp.setCheckable(True)
         grp.setChecked(False)
         grp.setToolTip(
-            "Каждый .html/.htm пака маскируется под VK точно так же, как во "
-            "вкладке Base64: теги <script> и тело <body> прячутся в data-si "
-            "с запуском через onload скрытой картинки (атрибуты id, type, "
-            "data-* и скрипты-данные сохраняются).\n"
-            "Имя файла не меняется, поэтому ссылки в content.xml остаются "
-            "верными. HTML без <script> и не в UTF-8 не трогается.")
+            "Каждый .html/.htm пака маскируется под VK точно так же, как во вкладке "
+            "Base64")
         self.grp_html = grp
         g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
         r = 0
         self.chk_html_lite = _api.QCheckBox("Лёгкий режим (меньше размер)")
         self.chk_html_lite.setChecked(False)
         self.chk_html_lite.setToolTip(
-            "Включено (лёгкий режим): та же маскировка под VK (всё в data-si, "
-            "запуск через onload скрытой картинки), но крупные base64-ассеты "
-            "в скриптах и <script type=\"text/plain\"> не кодируются в base64 "
-            "повторно — файл с встроенными картинками, звуками или базами "
-            "заметно меньше.\n"
-            "Выключено (обычный режим): весь <body> и скрипты кодируются "
-            "целиком без разбора JS-литералов (+33–35% веса) — максимально "
-            "простой и надёжный вариант.")
+            "Меньше файл, но может чуток поломать функции.")
         g.addWidget(self.chk_html_lite, r, 0, 1, 2)
-        r += 1
-        g.addWidget(self._hint(
-            "Нужно, чтобы пак с HTML-играми проходил загрузку во ВКонтакте. "
-            "Каждый замаскированный файл попадает в таблицу правок."), r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return grp
 
     # ── группа «Неиспользуемые файлы» ─────────────────────────────────────
-    def _group_unused(self) -> _api.QGroupBox:
-        grp = _api.QGroupBox("Удалить неиспользуемые файлы")
-        grp.setCheckable(True)
-        grp.setChecked(True)
-        grp.setToolTip(
-            "Медиа, на которое в content.xml нет ни одной ссылки, в новый пак "
-            "не переносится: автор поменял картинку, а старая осталась лежать "
-            "в архиве и весить.\n"
-            "Занятым считается файл, чьё имя встретилось где угодно в "
-            "content.xml — и в тексте, и в любом атрибуте: логотип пака, "
-            "например, записан атрибутом, а не ссылкой в вопросе.\n"
-            "Служебные части пака (content.xml, Texts/, [Content_Types].xml) "
-            "не трогаются вовсе. Если «неиспользуемым» вышло ВСЁ медиа пака, "
-            "не удаляется ни один файл: так не бывает.")
-        self.grp_unused = grp
-        g = _api.QGridLayout(grp); g.setHorizontalSpacing(6); g.setVerticalSpacing(8)
-        g.setColumnStretch(1, 1)
-        return grp
+    def _group_unused(self) -> _api.QCheckBox:
+        chk = _api.QCheckBox("Удалить неиспользуемые файлы")
+        chk.setObjectName("upgrade_toggle")
+        chk.setChecked(True)
+        chk.setToolTip(
+            "Удаляются мусорные файлы, не используемые в паке")
+        self.grp_unused = chk
+        return chk
 
     def _build_actions(self) -> _api.QWidget:
         box = _api.QWidget()
@@ -948,12 +784,21 @@ class _UpgradePage(_api.QWidget):
             }}
             /* Выключенная функция и выглядеть должна выключенной. */
             QGroupBox:!enabled, QGroupBox::title:!enabled {{ color: {_api.C['text3']}; }}
+            QCheckBox#upgrade_toggle {{
+                border: 1px solid {_api.C['border']}; border-radius: 6px;
+                padding: 6px 10px; font-weight: bold;
+                color: {_api.C['accent']};
+            }}
+            QCheckBox#upgrade_toggle:!enabled {{ color: {_api.C['text3']}; }}
             QTableWidget, QScrollArea#packcard {{
                 background: {_api.C['surface']}; border: 1px solid {_api.C['border']};
                 border-radius: 6px; outline: none;
             }}
             QScrollArea#packcard > QWidget > QWidget {{
                 background: {_api.C['surface']};
+            }}
+            QScrollArea#packcard QLabel {{
+                background: transparent;
             }}
             QHeaderView::section {{
                 background: {_api.C['surface2']}; color: {_api.C['text2']};

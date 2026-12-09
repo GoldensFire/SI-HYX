@@ -39,9 +39,7 @@ def _key_row(tab, name, title, label, tip):
 def build_controls(tab):
     tab.chk_pixiv_art = _api.QCheckBox("Арты Pixiv / Gelbooru")
     tab.chk_pixiv_art.setToolTip(
-        "Ищет по названию аниме арты на Pixiv или Gelbooru и добавляет их как "
-        "вопросы. R-18 и ИИ-работы можно разрешить или, наоборот, брать только "
-        "их; шок-контент пропускается всегда. Картинка сжимается как обычный кадр.")
+        "Добавляет арты")
     tab.box_pixiv_art = _api.SettingsBox()
     layout = _api.QGridLayout(tab.box_pixiv_art)
     layout.setContentsMargins(16, 0, 0, 0)
@@ -50,13 +48,7 @@ def build_controls(tab):
     for key, label in SOURCES:
         tab.cb_pixiv_source.addItem(label, key)
     tab.cb_pixiv_source.setToolTip(
-        "Откуда брать арты. Все настройки ниже (R-18, ИИ, лайки, однополые "
-        "пары, исключаемые теги, проверка Gemini) действуют на оба источника.\n"
-        "Gelbooru: «лайк» — это score поста, R-18 — рейтинг questionable и "
-        "explicit, ИИ — метка ai-generated. Тайтл ищется по метке-копирайту "
-        "(ромадзи-название: kimetsu_no_yaiba).\n"
-        "«Pixiv и Gelbooru» — источник выбирается случайно для каждого арта, "
-        "а если там арта нет, пробуется второй; хватит и одного ключа.")
+        "")
     layout.addWidget(tab._lab("Источник"), 0, 0)
     layout.addWidget(tab.cb_pixiv_source, 0, 1)
     tab.row_pixiv_key, tab.btn_pixiv_key = _key_row(
@@ -70,16 +62,9 @@ def build_controls(tab):
     layout.addWidget(tab.row_gelbooru_key, 2, 0, 1, 2)
     tab.cb_pixiv_source.currentIndexChanged.connect(lambda _i: _show_source(tab))
     tab.cb_pixiv_r18 = _mode_box(tab, (
-        "Что делать со взрослыми работами (R-18).\n"
-        "«Только их» соберёт пак ровно из таких артов — арт без метки R-18 "
-        "в него не попадёт вовсе.\n"
-        "R-18G (гуро, расчленение и подобное) не берётся ни в каком режиме."))
+        ""))
     tab.cb_pixiv_ai = _mode_box(tab, (
-        "Что делать с работами, нарисованными нейросетью.\n"
-        "«Только их» оставит в паке ровно такие арты: Pixiv помечает их сам, "
-        "и отбор идёт по этой метке.\n"
-        "Чем уже режим, тем чаще подходящего арта у тайтла не находится — "
-        "тогда вопрос достаётся следующему тайтлу."))
+        ""))
     layout.addWidget(tab._lab("R-18"), 3, 0)
     layout.addWidget(tab.cb_pixiv_r18, 3, 1)
     layout.addWidget(tab._lab("ИИ-арты"), 4, 0)
@@ -93,29 +78,18 @@ def build_controls(tab):
     tab.sp_pixiv_likes.setSpecialValueText("без планки")
     tab.sp_pixiv_likes.setMinimumWidth(84)
     tab.sp_pixiv_likes.setToolTip(
-        "Сколько лайков должно быть у арта, чтобы он попал в пул случайного "
-        "выбора. «Лайк» на Pixiv — это закладка: другого счётчика одобрения "
-        f"открытый API не отдаёт. По умолчанию {_api.PIXIV_MIN_LIKES}.\n"
-        "Планка строгая: если ей не отвечает ни одна работа ни по одному "
-        "из названий тайтла, вопрос достанется другому тайтлу.\n"
-        "Ноль («без планки») снимает отбор по лайкам совсем.\n"
-        "У Gelbooru «лайк» — это score поста, и планка там не выше 5: "
-        "score у Gelbooru гораздо скромнее закладок Pixiv.")
+        "Сколько лайков должно быть у арта, чтобы он попал в пак")
     layout.addWidget(tab._lab("Лайков не меньше"), 5, 0)
     layout.addWidget(tab.sp_pixiv_likes, 5, 1)
     tab.chk_pixiv_same_sex = _api.QCheckBox("Пускать работы про однополые пары")
     tab.chk_pixiv_same_sex.setToolTip(
-        "BL/яой, GL/юри и подобные метки. По умолчанию такие арты в пак не "
-        "идут вовсе (просьба пользователя) — снятая галочка их и отсекает.")
+        "BL/яой, GL/юри и подобные метки")
     layout.addWidget(tab.chk_pixiv_same_sex, 6, 0, 1, 2)
     tab.chk_pixiv_gemini = _api.QCheckBox("Проверять арт через Gemini")
     tab.chk_pixiv_gemini.setChecked(True)
     tab.chk_pixiv_gemini.setToolTip(
-        "Gemini отсеивает крайне плохо нарисованные арты и персонажей "
-        "из других тайтлов. Аккуратная простая рисовка и стилизация допустимы. "
-        "Если способ проверки "
-        "названия — Gemini, он проверяет и видимые названия. "
-        "До четырёх картинок с одинаковой моделью проверяются одним запросом.")
+        "Gemini отсеивает крайне плохо нарисованные арты и персонажей из других "
+        "тайтлов")
     layout.addWidget(tab.chk_pixiv_gemini, 7, 0, 1, 2)
     tab.cb_pixiv_title_mode = _api.QComboBox()
     tab.cb_pixiv_title_mode.addItem("Название: Gemini", "gemini")
@@ -142,9 +116,7 @@ def build_controls(tab):
     tab._pixiv_tags_extra: list = []
     tab.btn_pixiv_tags = _api.QPushButton("Исключаемые теги…")
     tab.btn_pixiv_tags.setToolTip(
-        "Какие метки Pixiv не пускать в пак: гуро, трёхмерка, наброски, "
-        "солянки и прочее.\nГруппу можно выключить целиком, метку — снять по "
-        "одной, а свои метки дописать. Они уходят минусом в сам запрос.")
+        "Какие метки не пускать в пак")
     tab.btn_pixiv_tags.clicked.connect(lambda: edit_tags(tab))
     layout.addWidget(tab.btn_pixiv_tags, 10, 0, 1, 2)
     layout.setColumnStretch(1, 1)

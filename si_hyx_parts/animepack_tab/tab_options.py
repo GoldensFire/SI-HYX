@@ -364,15 +364,9 @@ class AnimePackTabOptionsMixin:
         self.sp_level_from = self.level_range.low_control
         self.sp_level_to = self.level_range.high_control
         self.level_range.setMinimumWidth(240)
-        tip = ("Насколько узнаваемы тайтлы в паке: 1 — то, что смотрели все "
-               "(«Атака титанов», «Клинок, рассекающий демонов»), 15 — то, о "
-               "чём почти никто не слышал. Считается по индексу популярности "
-               "Shikimori, поэтому работает и без песен — по кадрам тоже.\n"
-               "Поставьте «от 2», чтобы самые заезженные тайтлы в пак не "
-               "попадали.\n"
-               "Часть серии наследует узнаваемость всей франшизы: «Доктор "
-               "Стоун: Научное будущее. Часть 3» считается настолько же "
-               "известным, как «Доктор Стоун».")
+        tip = ("Насколько узнаваемы тайтлы в паке: 1 — то, что смотрели все («Атака "
+               "титанов», «Клинок, рассекающий демонов»), 15 — то, о чём почти никто не "
+               "слышал. Считается по индексу популярности Shikimori.")
         self.level_range.setToolTip(tip)
         # Средняя сложность — поверх рамок «от … до»: они говорят, что вообще
         # пускать, а это — на что должна выйти середина пака.
@@ -418,8 +412,7 @@ class AnimePackTabOptionsMixin:
             g.addWidget(chk, r + i // 2, (i % 2) * 2, 1, 2)
         r += (len(_api.ANIME_KINDS) + 1) // 2
         self.btn_genres = _api.QPushButton("Жанры: любые")
-        self.btn_genres.setToolTip("Жанры и темы Shikimori: зелёный ✓ — только с "
-                                   "ним, красный ✕ — исключить.")
+        self.btn_genres.setToolTip("Зелёный ✓ — только с ним, красный ✕ — исключить.")
         self.btn_genres.clicked.connect(self._open_genre_picker)
         g.addWidget(self.btn_genres, r, 0, 1, 4)
         r += 1
@@ -444,12 +437,7 @@ class AnimePackTabOptionsMixin:
         # одна франшиза — один тайтл.
         self.chk_sort_index = _api.QCheckBox("По индексу популярности")
         self.chk_sort_index.setToolTip(
-            "Порядок вопросов и их цены берутся из «индекса популярности» — той "
-            "же величины, по которой сортирует вкладка ShikimoriHYX (списки "
-            "пользователей, взвешенные на свежесть выхода и слегка на оценку). "
-            "Пак идёт от самых узнаваемых тайтлов к самым безвестным: самый "
-            "узнаваемый вопрос стоит 2, самый редкий — 20.\n"
-            "Выключено — цены считаются по сложности угадывания из AMQ.")
+            "Порядок вопросов и их цены берутся из «индекса популярности»")
         # Отрезок песни, коллаж, подсказка о типе, сжатие дорожки, Chiptune и
         # каверы живут не здесь: всё, что про музыку, собрано под галочкой «Песни»
         # в составе пака (music_panel — просьба пользователя).
@@ -461,21 +449,14 @@ class AnimePackTabOptionsMixin:
         self.sp_answer_img.setSpecialValueText("без ограничения")
         self.sp_answer_img.setToolTip(
             "Сколько секунд показывается постер тайтла в ОТВЕТЕ на вопрос.\n"
-            f"Больше {_api.ANSWER_IMAGE_MAX} с не ставится: всё нужное с постера "
-            "считывается за пару секунд, а игра тем временем стоит.\n"
-            "«без ограничения» (ноль) — картинка остаётся на экране, пока "
-            "ведущий не перейдёт дальше.")
+            "«Без ограничения» (ноль) — картинка остаётся на экране, пока ведущий не "
+            "перейдёт дальше.")
         # ── Повторно используемые медиа и запасной источник обложек ────────
         self.chk_poster_cache = _api.QCheckBox("Хранить медиа в кэше на диске")
         self.chk_poster_cache.setChecked(True)
         self.chk_poster_cache.setToolTip(
-            "Постеры, исходное аудио, кадры и готовые AVIF сохраняются рядом с "
-            "настройками и при повторной генерации не скачиваются или не "
-            "кодируются заново. Кэш постеров общий с вкладкой «Апгрейд пака».\n"
-            "Случайные готовые вопросы и уникальные арты не сохраняются, чтобы "
-            "паки не начинали повторяться.\n"
-            f"Общий потолок — {_api.POSTER_CACHE_MB + _api.MEDIA_CACHE_MB} МБ; "
-            "старые неиспользуемые файлы удаляются первыми.")
+            f"Постеры, исходное аудио, кадры и готовые AVIF сохраняются рядом с настройками и при повторной генерации не скачиваются или не кодируются заново.\n"
+            f"Общий потолок — {_api.POSTER_CACHE_MB + _api.MEDIA_CACHE_MB} МБ; старые неиспользуемые файлы удаляются первыми.")
         self.chk_poster_cache.toggled.connect(self._on_poster_cache_toggled)
         self.btn_poster_clear = _api.QPushButton("Очистить")
         self.btn_poster_clear.setToolTip(
@@ -493,11 +474,9 @@ class AnimePackTabOptionsMixin:
         self.chk_compress_images = _api.QCheckBox("Сжимать картинки")
         self.chk_compress_images.setChecked(True)
         self.chk_compress_images.setToolTip(
-            "Включено — постеры и кадры пережимаются в AVIF тем же кодером, что "
-            "и во вкладке «Обработка», с низким приоритетом процесса (работать "
-            "за компьютером не мешает).\n"
-            "Выключено — картинка кладётся в пак как есть, оригиналом с "
-            "Shikimori: быстро, но пак тяжелее в разы.")
+            "Включено — постеры и кадры пережимаются в AVIF.\n"
+            "Выключено — картинка кладётся в пак как есть, оригиналом с Shikimori: "
+            "быстро, но пак тяжелее в разы.")
         self.chk_compress_images.toggled.connect(self._on_compress_images_toggled)
         self.sp_img_kb = _api.QSpinBox(); self.sp_img_kb.setRange(20, 2000)
         self.sp_img_kb.setValue(150); self.sp_img_kb.setSuffix(" КБ")
@@ -506,9 +485,8 @@ class AnimePackTabOptionsMixin:
         self.sp_img_speed = _api.QSpinBox(); self.sp_img_speed.setRange(0, 8)
         self.sp_img_speed.setValue(8); self.sp_img_speed.setMinimumWidth(44)
         self.sp_img_speed.setToolTip(
-            "Скорость кодирования AVIF (-cpu-used): 8 — самая быстрая, 0 — "
-            "самая медленная и качественная. На 8 картинка считается меньше "
-            "секунды, на 5 — секунд пять.")
+            "Скорость кодирования AVIF: 8 — самая быстрая, 0 — самая медленная и "
+            "качественная")
 
         # «Сжимать аудио» стоит РЯДОМ со «Сжимать картинки» (просьба
         # пользователя): обе галочки про вес пака, и искать их логично вместе, а
@@ -543,8 +521,7 @@ class AnimePackTabOptionsMixin:
         r += 1
         self.chk_shuffle = _api.QCheckBox("Вопросы в разнобой")
         self.chk_shuffle.setToolTip(
-            "Включено — вопросы в теме идут случайно, а не от дешёвых к "
-            "дорогим: цена по теме скачет, как в живых паках.")
+            "Включено — вопросы в теме идут случайно, а не по цене")
         g.addWidget(self.chk_shuffle, r, 0, 1, 4)
         r += 1
         g.addWidget(self.chk_sort_index, r, 0, 1, 4)
@@ -574,11 +551,8 @@ class AnimePackTabOptionsMixin:
         self.btn_excl_siq = _api.QPushButton("Не повторять франшизы из паков…")
         self.btn_excl_siq.setIcon(_api.get_icon('fa5s.file-import'))
         self.btn_excl_siq.setToolTip(
-            "Выберите готовые .siq — программа прочитает их правильные ответы и "
-            "не станет спрашивать те же франшизы снова. «Наруто» из старого "
-            "пака закроет и «Наруто: Ураганные хроники» в новом.\n"
-            "Читается только content.xml, медиа из архива не достаётся — это "
-            "доли секунды на файл.")
+            "Выберите пак — программа прочитает их ответы и не станет добавлять те же "
+            "франшизы снова")
         self.btn_excl_siq.clicked.connect(self._choose_exclude_siq)
         self.btn_excl_clear = _api.QPushButton("Очистить")
         self.btn_excl_clear.setToolTip("Убрать все паки из списка исключений.")
@@ -598,9 +572,8 @@ class AnimePackTabOptionsMixin:
         exact_row = _api.QHBoxLayout(); exact_row.setSpacing(6)
         self.btn_exact_siq = _api.QPushButton("Не повторять из паков (те же вопросы)…")
         self.btn_exact_siq.setToolTip(
-            "Пропускать только уже заданные вопросы: тот же OP/ED, тот же "
-            "видеофрагмент сакуги, тот же сюжетный факт или то же медиа. "
-            "Другие вопросы по этому аниме остаются доступны.")
+            "Пропускать уже заданные вопросы: тот же OP/ED, тот же кадр, тот же "
+            "сюжетный вопрос и т.д.. Другие вопросы по этому аниме остаются доступны.")
         self.btn_exact_siq.clicked.connect(self._choose_exact_siq)
         self.btn_exact_clear = _api.QPushButton("Очистить")
         self.btn_exact_clear.clicked.connect(self._clear_exact_siq)
@@ -620,9 +593,8 @@ class AnimePackTabOptionsMixin:
             "Добавлять готовые паки в «не повторять»")
         self.chk_auto_add_exclusions.setChecked(True)
         self.chk_auto_add_exclusions.setToolTip(
-            "После сохранения пака добавить его в оба списка выше: запрет "
-            "франшиз и запрет тех же вопросов. Выключено — списки меняются "
-            "только вручную. Для запущенного пака действует выбор на момент запуска.")
+            "После сохранения пака добавить его в оба списка выше: запрет франшиз и "
+            "запрет тех же вопросов")
         g.addWidget(self.chk_auto_add_exclusions, r, 0, 1, 4)
         r += 1
         self.chk_ignore_test_packs = _api.QCheckBox("Не считать тестовые паки")

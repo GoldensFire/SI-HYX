@@ -171,6 +171,9 @@ def test_create_entrance_from_initialized_editor(qapp, tmp_path, monkeypatch):
             return editor.QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(entrance_actions, "EntranceDialog", AcceptedDialog)
+    critical_errors = []
+    monkeypatch.setattr(editor, "msgbox_critical",
+                        lambda _parent, _title, text: critical_errors.append(text))
     try:
         assert tab.btn_more_actions in tab._montage_side_btns
         # Без файла «⋯» доступна (разметка AMV), но действия над файлом — нет.
@@ -187,6 +190,7 @@ def test_create_entrance_from_initialized_editor(qapp, tmp_path, monkeypatch):
         QTimer.singleShot(30000, loop.quit)
         loop.exec()
         qapp.processEvents()
+        assert not critical_errors, critical_errors
         assert not tab._entrance_running
         assert tab.action_entrance.isEnabled()
         assert tab.action_delete_source.isEnabled()

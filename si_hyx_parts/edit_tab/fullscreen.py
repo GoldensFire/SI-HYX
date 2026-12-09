@@ -138,7 +138,7 @@ class EditTabFullscreenMixin:
             pass
         try:
             self.btn_fullscreen.setIcon(_api._fullscreen_icon(expand=True))
-            self.btn_fullscreen.setToolTip("Полноэкранный режим (F / двойной клик по видео)")
+            self.btn_fullscreen.setToolTip("Полноэкранный режим (F)")
             self._adjust_video_height()
             _api.QTimer.singleShot(0, self._position_overlay)
             # Обратный переезд — та же история, что и при входе (см. там).

@@ -61,7 +61,8 @@ class MediaTabSettingsMixin:
         try: self.c_fps.lineEdit().setPlaceholderText("напр. 48")
         except Exception: pass
         self.c_fps.setMinimumWidth(150); self.c_fps.setMaximumWidth(200)
-        fv.addRow(_api.row_with_info(self.chk_enable_video, "Если выключено — видео не трогается, меняется только звук (скорость для видео не применяется). Включено — перекодирование в AV1 (SVT-AV1)."))
+        fv.addRow(_api.row_with_info(self.chk_enable_video, "Если выключено — видео не трогается, меняется только звук. Включено — "
+                                                            "перекодирование в AV1 (SVT-AV1)."))
         fv.addRow(_api.label_with_info("Профиль:", "Стандарт: Использовать по умолчанию. Тёмные сцены: Только в темных сценах."), mode_h)
         henc = _api.QHBoxLayout(); henc.addWidget(self.s_crf); henc.addWidget(self.s_pre)
         self._badge_crf = _api.info_badge("Preset — скорость кодирования (0 медленно и качественно … 13 быстро, но страдает качество (Рекомендуется 1, если позволяет процессор)).")
@@ -126,7 +127,7 @@ class MediaTabSettingsMixin:
         metric_h.addStretch()
         fv.addRow(_api.label_with_info("Метрика:", "Выкл — ручной CRF (по умолчанию). XPSNR — CRF подбирается автоматически под целевое значение в дБ."), metric_h)
 
-        fv.addRow(_api.label_with_info("Разрешение:", "Масштаб выходного видео. «Исходное» — без изменений. Уменьшение сохраняет пропорции (без растяжения)."), self.c_res)
+        fv.addRow(_api.label_with_info("Разрешение:", "Масштаб выходного видео. «Исходное» — без изменений."), self.c_res)
         fv.addRow(_api.label_with_info("FPS:", "Частота кадров на выходе. «Исходный (max 30)» — снижает только если выше 30."), self.c_fps)
 
         # Видео fade in / fade out (через чёрный экран)
@@ -141,7 +142,8 @@ class MediaTabSettingsMixin:
 
         # Обрезка чёрных полос (cropdetect) — убирает letterbox/pillarbox при перекоде
         self.ck_crop_black = _api.QCheckBox("Обрезать чёрные полосы"); self.ck_crop_black.setChecked(False)
-        self._crop_black_row = _api.row_with_info(self.ck_crop_black, "Автоматически определяет и вырезает чёрные поля (letterbox/pillarbox) при перекодировании. Рамка определяется по началу видео через cropdetect.")
+        self._crop_black_row = _api.row_with_info(self.ck_crop_black, "Автоматически определяет и вырезает чёрные поля при перекодировании. "
+                                                                      "Рамка определяется по началу видео.")
         fv.addRow(self._crop_black_row)
 
         self._fv_form = fv
@@ -194,9 +196,9 @@ class MediaTabSettingsMixin:
         self.c_chroma.setMinimumWidth(140); self.c_chroma.setMaximumWidth(180)
         favi.addRow(_api.label_with_info(
             "Субдискретизация:",
-            "Цветовая субдискретизация AVIF. 4:2:0 — минимальный размер файла (хватает для фото). "
-            "4:4:4 — максимум цветовой чёткости (текст, графика, скриншоты), но файл крупнее. "
-            "Для изображений с прозрачностью всегда 4:2:0."), self.c_chroma)
+            "Цветовая субдискретизация AVIF. 4:2:0 — минимальный размер файла "
+            "(хватает для фото). 4:4:4 — максимум цветовой чёткости (текст, графика, "
+            "скриншоты), но файл крупнее."), self.c_chroma)
 
         # ── Лимит размера файла ──────────────────────────────────────────────
         hlim = _api.QHBoxLayout()
@@ -206,7 +208,8 @@ class MediaTabSettingsMixin:
         self.s_lim.setRange(0, 50000); self.s_lim.setSuffix(" КБ")
         self.s_lim.setSingleStep(50); self.s_lim.setValue(100)
         hlim.addWidget(self.ck_lim); hlim.addWidget(self.s_lim)
-        hlim.addWidget(_api.info_badge("Подбирает качество так, чтобы файл не превышал указанный размер (КБ). 100 для AVIF - достаточное для SiGame"))
+        hlim.addWidget(_api.info_badge("Подбирает качество так, чтобы файл не превышал указанный размер (КБ). "
+                                       "100 для AVIF - достаточное для SIGame"))
         hlim.addStretch()
         # Привязка: спинбокс активен только если галочка включена
         self.ck_lim.toggled.connect(self.s_lim.setEnabled)
@@ -217,7 +220,9 @@ class MediaTabSettingsMixin:
         self.s_passes = _api.QSpinBox()
         self.s_passes.setRange(1, 8); self.s_passes.setValue(4)
         hpass.addWidget(_api.QLabel("Проходы подбора:")); hpass.addWidget(self.s_passes)
-        hpass.addWidget(_api.info_badge("Сколько проб качества делать при подборе под лимит размера (бинарный поиск). Больше — точнее под лимит, но дольше. Работает для avif / webp / jpg. По умолчанию 4, максимум 8."))
+        hpass.addWidget(_api.info_badge("Сколько проб качества делать при подборе под лимит размера (бинарный "
+                                        "поиск). Больше — точнее под лимит, но дольше. По умолчанию 4, максимум "
+                                        "8."))
         hpass.addStretch()
         self.ck_lim.toggled.connect(self.s_passes.setEnabled)
         self.s_passes.setEnabled(self.ck_lim.isChecked())
@@ -346,11 +351,13 @@ class MediaTabSettingsMixin:
         # ВЫКЛ — операция необратима (оригинал не восстановить).
         self.ck_overwrite_src = _api.QCheckBox("Перезаписывать исходник")
         self.ck_overwrite_src.setChecked(False)
-        favi.addRow(_api.label_with_info("Скорость:", "левее — медленнее и компактнее файл, правее — быстрее, но больше (0–2 архив, 4 баланс по умолчанию, 6–8 быстро)"), self.sl_aspd)
+        favi.addRow(_api.label_with_info("Скорость:", "Левее — медленнее и качественнее файл, правее — быстрее, но качество "
+                                                      "чуть хуже. По умолчанию 4."), self.sl_aspd)
         favi.addRow(_api.row_with_info(self.ck_overwrite_src, "ОПАСНО: удаляет исходное изображение и оставляет только сжатую версию (с именем оригинала, без «_Сжатый»). Оригинал не восстановить. По умолчанию выключено."))
         self.ck_gemini_wm = _api.QCheckBox("Убирать вотермарки Gemini и Meta AI")
         self.ck_gemini_wm.setChecked(True)
-        favi.addRow(_api.row_with_info(self.ck_gemini_wm, "Находит у правого нижнего угла белую звезду Gemini или логотип с надписью «Meta AI» и снимает их перед кодированием. У Gemini прозрачность знака известна, поэтому картинка под ним восстанавливается вместе с текстурой; у Meta AI знак заливается по соседям. Картинки без знаков не меняются."))
+        favi.addRow(_api.row_with_info(self.ck_gemini_wm, "Находит у правого нижнего угла вотермарки Gemini и Meta AI и снимает их "
+                                                          "перед кодированием. Картинки без знаков не меняются."))
         self._favi_form = favi
         gavi.setLayout(favi); rv_inner.addWidget(gavi)
 

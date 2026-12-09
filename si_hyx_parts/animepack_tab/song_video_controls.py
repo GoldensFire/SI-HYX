@@ -7,12 +7,7 @@ import animepack_tab as api
 def build_controls(tab):
     tab.chk_video = api.QCheckBox("Опенинги с видеорядом")
     tab.chk_video.setToolTip(
-        "Вместо аудио оригинального опенинга или эндинга показывать ролик "
-        "с AnimeThemes. Доля песен и соотношение опенингов, эндингов и OST "
-        "сохраняются. Доля задаётся на общей полосе способов подачи песен. "
-        "OST, каверы, Chiptune и караоке используют свой звук.\n"
-        "Если ролика нет или загрузка не удалась, играет аудио песни. "
-        "Фактическое число готовых роликов выводится в журнале.")
+        "")
     tab.chk_video.toggled.connect(tab._on_video_toggled)
     tab.sp_video_cut = api.QSpinBox()
     tab.sp_video_cut.setRange(3, 90)

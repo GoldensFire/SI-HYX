@@ -820,10 +820,7 @@ class EditTabTracksMixin:
     @staticmethod
     def _cues_to_srt(cues):
         def _ts(t):
-            if t < 0:
-                t = 0.0
-            h = int(t // 3600); m = int((t % 3600) // 60); s = t - h * 3600 - m * 60
-            return f"{h:02d}:{m:02d}:{s:06.3f}".replace('.', ',')
+            return _api.s_to_time(t).replace('.', ',')
         out = []
         for i, (start, end, body) in enumerate(cues, 1):
             out.append(str(i))
@@ -901,6 +898,7 @@ class EditTabTracksMixin:
         if kind == 'ext' and codec in ('ass', 'ssa'):
             path = ref
         elif (codec in ('ass', 'ssa') and getattr(self, "_sub_use_ass", False)
+              and getattr(self, "_sub_full_ready", True)
               and getattr(self, "_sub_sel_entry", None) == (kind, ref)):
             # Дорожку уже показывает плеер — её .ass извлечён тем же ffmpeg
             # (AssExtractor); второй проход по всему контейнеру долог.
@@ -947,6 +945,7 @@ class EditTabTracksMixin:
             if kind == 'ext' and codec in ('ass', 'ssa'):
                 path = ref
             elif (getattr(self, "_sub_use_ass", False)
+                  and getattr(self, "_sub_full_ready", True)
                   and getattr(self, "_sub_sel_entry", None) == (kind, ref)):
                 path = getattr(self, "_ass_path", None)
             if path:
@@ -959,7 +958,8 @@ class EditTabTracksMixin:
                     return cues, text
         else:
             shown = list(getattr(self, "_sub_cues", None) or [])
-            if shown and getattr(self, "_sub_sel_entry", None) == (kind, ref):
+            if (shown and getattr(self, "_sub_full_ready", True)
+                    and getattr(self, "_sub_sel_entry", None) == (kind, ref)):
                 return shown, None
             if kind == 'ext' and str(ref).lower().endswith('.srt'):
                 try:
@@ -1472,10 +1472,16 @@ class EditTabTracksMixin:
         self._prepare_sub_display()
         self._sub_token += 1
         tok = self._sub_token
-        # Запоминаем источник субтитров (для отката ASS→SRT в _on_ass_extracted).
+        # Запоминаем источник субтитров (для отката ASS→SRT в _on_ass_extracted
+        # и быстрой подгрузки окон вокруг плейхеда, пока читается большой файл).
         self._cur_sub_src = src
         self._cur_sub_index = sub_i
         self._cur_sub_codec = codec
+        self._cur_sub_post = None
+        self._sub_full_ready = (kind != 'emb')
+        self._sub_win_spans = []
+        self._sub_win_req = None
+        around_s = self._sub_now_s() if kind == 'emb' else None
 
         own_mov_text = codec == 'mov_text' and not self._sub_prog_style(codec)
         if _api.LIBASS_AVAILABLE and (codec in ('ass', 'ssa') or own_mov_text):
@@ -1485,7 +1491,10 @@ class EditTabTracksMixin:
             # кадру: ровно то, что вшивает экспорт (mov_text_burn_file).
             post = (_api.partial(subtitle_style.fit_canvas_file, src)
                     if own_mov_text else None)
-            ex = _api.AssExtractor(src, sub_i, tok, post=post)
+            self._cur_sub_post = post
+            self._sub_extract_mode = 'ass' if kind == 'emb' else None
+            ex = _api.AssExtractor(src, sub_i, tok, post=post, around_s=around_s)
+            ex.partial.connect(self._on_ass_partial)
             ex.done.connect(self._on_ass_extracted)
             ex.finished.connect(lambda e=ex: self._sub_threads.remove(e)
                                 if e in self._sub_threads else None)
@@ -1495,7 +1504,9 @@ class EditTabTracksMixin:
             return
 
         # Прочие текстовые дорожки (srt/mov_text/webvtt) → чистый текст-оверлей.
-        ex = _api.SubtitleExtractor(src, sub_i, tok)
+        self._sub_extract_mode = 'srt' if kind == 'emb' else None
+        ex = _api.SubtitleExtractor(src, sub_i, tok, around_s=around_s)
+        ex.partial.connect(self._on_sub_partial)
         ex.done.connect(self._on_sub_cues)
         ex.finished.connect(lambda e=ex: self._sub_threads.remove(e)
                             if e in self._sub_threads else None)
@@ -1515,11 +1526,35 @@ class EditTabTracksMixin:
         except Exception:
             pass
 
+    def _stop_sub_window(self):
+        ex = getattr(self, "_sub_win_worker", None)
+        if ex is not None:
+            for sig in ("partial", "done"):
+                try:
+                    getattr(ex, sig).disconnect()
+                except Exception:
+                    pass
+            try:
+                ex.stop()
+            except Exception:
+                pass
+            self._sub_win_worker = None
+        self._sub_win_req = None
+
     def _stop_sub_extractor(self):
+        self._stop_sub_window()
+        self._sub_full_ready = True
+        self._sub_win_spans = []
+        self._sub_extract_mode = None
         ex = getattr(self, "_sub_extractor", None)
         if ex is not None:
+            for sig in ("partial", "done"):
+                try:
+                    getattr(ex, sig).disconnect()
+                except Exception:
+                    pass
             try:
-                ex.done.disconnect()
+                ex.stop()
             except Exception:
                 pass
             self._sub_extractor = None
@@ -1528,11 +1563,19 @@ class EditTabTracksMixin:
         """Останавливает ASS-рендер: таймер, libass, временный .ass и картинку.
         Заодно и показ PGS (_stop_pgs) — картинку субтитров они делят."""
         self._stop_pgs()
+        self._stop_sub_window()
         self._sub_use_ass = False
         ex = getattr(self, "_ass_extractor", None)
         if ex is not None:
-            try: ex.done.disconnect()
-            except Exception: pass
+            for sig in ("partial", "done"):
+                try:
+                    getattr(ex, sig).disconnect()
+                except Exception:
+                    pass
+            try:
+                ex.stop()
+            except Exception:
+                pass
             self._ass_extractor = None
         t = getattr(self, "_ass_timer", None)
         if t is not None:
@@ -1579,19 +1622,90 @@ class EditTabTracksMixin:
         except Exception:
             pass
 
+    def _install_ass_file(self, path):
+        """Устанавливает .ass в libass-рендер, закрывая прошлый (частичный)
+        рендер и его временный файл. Возвращает True при успехе."""
+        old_ass = getattr(self, "_ass", None)
+        old_path = getattr(self, "_ass_path", None)
+        new_ass = None
+        try:
+            codec = getattr(self, "_cur_sub_codec", "")
+            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+                ass_text = f.read()
+            new_ass = self._new_ass_renderer(codec, ass_text)
+            if not new_ass.load_ass_file(path):
+                raise RuntimeError("load_ass_file failed")
+        except Exception:
+            if new_ass is not None:
+                try:
+                    new_ass.close()
+                except Exception:
+                    pass
+            try:
+                _api.os.remove(path)
+            except Exception:
+                pass
+            return False
+        if old_ass is not None:
+            try:
+                old_ass.close()
+            except Exception:
+                pass
+        if old_path and old_path != path:
+            try:
+                _api.os.remove(old_path)
+            except Exception:
+                pass
+        # Новый AssRenderer на пустом моменте вернёт changed=False — сбрасываем
+        # прошлую картинку субтитров, чтобы старая реплика не залипла на экране.
+        vw = getattr(self, "video_widget", None)
+        if isinstance(vw, _api.VideoCanvas):
+            vw.set_subtitle_image(None)
+        ov = getattr(self, "sub_overlay", None)
+        if ov is not None:
+            ov.set_image(None)
+        self._ass = new_ass
+        self._ass_path = path
+        self._sub_use_ass = True
+        self._prepare_sub_display()
+        self._ensure_ass_timer()
+        self._update_subtitle(self._sub_now_s())
+        return True
+
+    def _on_ass_partial(self, token, path, w0, w1):
+        if token != self._sub_token or getattr(self, "_sub_full_ready", True):
+            if path:
+                try:
+                    _api.os.remove(path)
+                except Exception:
+                    pass
+            return
+        if self.sender() is getattr(self, "_sub_win_worker", None):
+            self._sub_win_worker = None
+            self._sub_win_req = None
+        self._sub_win_spans = [(w0, w1)]
+        if path:
+            self._install_ass_file(path)
+
     def _on_ass_extracted(self, token, path):
         if token != self._sub_token:
             if path:
                 try: _api.os.remove(path)
                 except Exception: pass
             return
+        self._sub_full_ready = True
+        self._sub_win_spans = []
+        self._stop_sub_window()
         if not path:
             # libass-извлечение не удалось → откат на текстовый SRT-оверлей.
-            self._sub_use_ass = False
+            self._stop_ass()
             src = getattr(self, "_cur_sub_src", None) or self.actual_source_file
             sub_i = getattr(self, "_cur_sub_index", -1)
             if sub_i >= 0 and src:
-                ex = _api.SubtitleExtractor(src, sub_i, token)
+                self._sub_full_ready = False
+                self._sub_extract_mode = 'srt'
+                ex = _api.SubtitleExtractor(src, sub_i, token, around_s=self._sub_now_s())
+                ex.partial.connect(self._on_sub_partial)
                 ex.done.connect(self._on_sub_cues)
                 ex.finished.connect(lambda e=ex: self._sub_threads.remove(e)
                                     if e in self._sub_threads else None)
@@ -1601,26 +1715,8 @@ class EditTabTracksMixin:
             else:
                 self._finish_pending_sub_edit(token)
             return
-        try:
-            codec = getattr(self, "_cur_sub_codec", "")
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
-                ass_text = f.read()
-            self._ass = self._new_ass_renderer(codec, ass_text)
-            if not self._ass.load_ass_file(path):
-                raise RuntimeError("load_ass_file failed")
-            self._ass_path = path
-            self._sub_use_ass = True
-            self._prepare_sub_display()
-            self._ensure_ass_timer()
-            self._update_subtitle(self._sub_now_s())
-        except Exception:
-            self._sub_use_ass = False
-            if self._ass is not None:
-                try: self._ass.close()
-                except Exception: pass
-                self._ass = None
-            try: _api.os.remove(path)
-            except Exception: pass
+        if not self._install_ass_file(path):
+            self._stop_ass()
         self._finish_pending_sub_edit(token)
 
     def _new_ass_renderer(self, codec, ass_text):
@@ -1654,7 +1750,16 @@ class EditTabTracksMixin:
         через _update_subtitle — тем же путём, что кадры libass."""
         self._prepare_sub_display()
         self._sub_token += 1
-        ex = _api.PgsExtractor(src, sub_i, self._sub_token)
+        self._cur_sub_src = src
+        self._cur_sub_index = sub_i
+        self._cur_sub_codec = 'hdmv_pgs_subtitle'
+        self._cur_sub_post = None
+        self._sub_full_ready = False
+        self._sub_win_spans = []
+        self._sub_win_req = None
+        self._sub_extract_mode = 'pgs'
+        ex = _api.PgsExtractor(src, sub_i, self._sub_token, around_s=self._sub_now_s())
+        ex.partial.connect(self._on_pgs_partial)
         ex.done.connect(self._on_pgs_extracted)
         ex.finished.connect(lambda e=ex: self._sub_threads.remove(e)
                             if e in self._sub_threads else None)
@@ -1667,16 +1772,46 @@ class EditTabTracksMixin:
         self._sub_use_pgs = False
         ex = getattr(self, "_pgs_extractor", None)
         if ex is not None:
-            try: ex.done.disconnect()
-            except Exception: pass
+            for sig in ("partial", "done"):
+                try:
+                    getattr(ex, sig).disconnect()
+                except Exception:
+                    pass
+            try:
+                ex.stop()
+            except Exception:
+                pass
             self._pgs_extractor = None
         self._pgs = None
         self._pgs_key = None
 
+    def _on_pgs_partial(self, token, track, w0, w1):
+        if token != self._sub_token or getattr(self, "_sub_full_ready", True):
+            return
+        if self.sender() is getattr(self, "_sub_win_worker", None):
+            self._sub_win_worker = None
+            self._sub_win_req = None
+        self._sub_win_spans = [(w0, w1)]
+        if track is None:
+            return
+        self._pgs = track
+        self._pgs_key = None
+        self._sub_use_pgs = True
+        self._prepare_sub_display()
+        try:
+            self._update_subtitle(self._sub_now_s())
+        except Exception:
+            pass
+
     def _on_pgs_extracted(self, token, track):
-        if token != self._sub_token or track is None:
+        if token != self._sub_token:
             return
         self._pgs_extractor = None
+        self._sub_full_ready = True
+        self._sub_win_spans = []
+        self._stop_sub_window()
+        if track is None:
+            return
         self._pgs = track
         self._pgs_key = None
         self._sub_use_pgs = True
@@ -1717,15 +1852,83 @@ class EditTabTracksMixin:
         tgt.set_subtitle_image(qimg, round((w - cw * s) / 2.0 + x * s),
                                round((h - ch * s) / 2.0 + y * s))
 
+    def _on_sub_partial(self, token, cues, w0, w1):
+        if token != self._sub_token or getattr(self, "_sub_full_ready", True):
+            return
+        if self.sender() is getattr(self, "_sub_win_worker", None):
+            self._sub_win_worker = None
+            self._sub_win_req = None
+        spans = getattr(self, "_sub_win_spans", None)
+        if spans is None:
+            self._sub_win_spans = [(w0, w1)]
+        else:
+            spans.append((w0, w1))
+        if cues:
+            merged = {}
+            for s, e, body in (self._sub_cues or ()):
+                merged[(round(s, 3), round(e, 3), body)] = (s, e, body)
+            for s, e, body in cues:
+                merged[(round(s, 3), round(e, 3), body)] = (s, e, body)
+            self._sub_cues = sorted(merged.values(), key=lambda c: (c[0], c[1]))
+        try:
+            self._update_subtitle(self._sub_now_s())
+        except Exception:
+            pass
+
     def _on_sub_cues(self, token, cues):
         if token != self._sub_token:
             return   # пришёл результат от уже неактуального выбора — игнорируем
+        self._sub_full_ready = True
+        self._sub_win_spans = []
+        self._stop_sub_window()
         self._sub_cues = cues or []
         try:
             self._update_subtitle(self._sub_now_s())
         except Exception:
             pass
         self._finish_pending_sub_edit(token)
+
+    def _maybe_fetch_sub_window(self, pos_s):
+        """Пока большой файл ещё дочитывается целиком в фоне, при перемотке за
+        пределы уже загруженного окна подтягиваем быстрое окно вокруг pos_s."""
+        if getattr(self, "_sub_full_ready", True):
+            return
+        mode = getattr(self, "_sub_extract_mode", None)
+        spans = getattr(self, "_sub_win_spans", None)
+        if not mode or not spans:
+            return
+        pos_s = max(0.0, float(pos_s))
+        for w0, w1 in spans:
+            if w0 <= pos_s <= max(w0, w1 - 2.0):
+                return
+        req = getattr(self, "_sub_win_req", None)
+        if req is not None and req[0] <= pos_s <= max(req[0], req[1] - 2.0):
+            return
+        src = getattr(self, "_cur_sub_src", None)
+        sub_i = getattr(self, "_cur_sub_index", -1)
+        if not src or sub_i < 0:
+            return
+        self._stop_sub_window()
+        tok = self._sub_token
+        self._sub_win_req = (max(0.0, pos_s - 10.0), pos_s + 30.0)
+        if mode == 'ass':
+            ex = _api.AssExtractor(src, sub_i, tok,
+                                   post=getattr(self, "_cur_sub_post", None),
+                                   around_s=pos_s, window_only=True)
+            ex.partial.connect(self._on_ass_partial)
+        elif mode == 'pgs':
+            ex = _api.PgsExtractor(src, sub_i, tok,
+                                   around_s=pos_s, window_only=True)
+            ex.partial.connect(self._on_pgs_partial)
+        else:
+            ex = _api.SubtitleExtractor(src, sub_i, tok,
+                                        around_s=pos_s, window_only=True)
+            ex.partial.connect(self._on_sub_partial)
+        ex.finished.connect(lambda e=ex: self._sub_threads.remove(e)
+                            if e in self._sub_threads else None)
+        self._sub_threads.append(ex)
+        self._sub_win_worker = ex
+        ex.start()
 
     def _subtitle_at(self, pos_s):
         for start, end, body in self._sub_cues:
@@ -1736,6 +1939,8 @@ class EditTabTracksMixin:
         return ""
 
     def _update_subtitle(self, pos_s):
+        if not getattr(self, "_sub_full_ready", True):
+            self._maybe_fetch_sub_window(pos_s)
         # Цель показа: сам холст (frame-режим) или окно-оверлей (overlay-режим).
         tgt = self.video_widget if self._subs_in_frame else self.sub_overlay
         if tgt is None or not hasattr(tgt, "set_subtitle_text"):
@@ -1893,6 +2098,7 @@ class EditTabTracksMixin:
                 text = None
         elif burn_idx is not None and burn_idx >= 0:
             if (getattr(self, "_sub_use_ass", False)
+                    and getattr(self, "_sub_full_ready", True)
                     and getattr(self, "_sub_sel_entry", None) == ('emb', burn_idx)
                     and str(src) == str(self.actual_source_file)
                     and getattr(self, "_ass_path", None)):

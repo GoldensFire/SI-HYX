@@ -232,11 +232,12 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
         hbr = _api.QHBoxLayout(); hbr.addWidget(_api.QLabel("Битрейт аудио:"))
         self.c_abitrate = _api.InvertedWheelComboBox(); self.c_abitrate.addItems(_api.AUDIO_BITRATES); self.c_abitrate.setCurrentText("128")
         hbr.addWidget(self.c_abitrate)
-        hbr.addWidget(_api.info_badge("Кодируется в OPUS. 128 кбит - стандартное качество аудио в Youtube"))
+        hbr.addWidget(_api.info_badge("Кодируется в OPUS. Рекомендую использовать 96 кбит для обычного аудио и "
+                                      "128-160 кбит для музыки."))
         hbr.addStretch()
         fa.addRow(hbr)
 
-        fa.addRow(_api.row_with_info(self.ck_deg, "Намеренное ухудшение звука (эффект «телефон/радио»). Открывает дополнительные параметры ниже."))
+        fa.addRow(_api.row_with_info(self.ck_deg, "Намеренное ухудшение звука."))
 
         # Degrade-виджеты: скрываются/показываются по галочке
         for _sb in (self.s_hz, self.s_lp, self.s_hp):
@@ -269,7 +270,7 @@ class MediaTab(MediaTabSettingsMixin, _api.QWidget):
         fa.addRow(self._lbl_degvol, hdv)
 
         self.ck_no_audio = _api.QCheckBox("Удалить аудио"); self.ck_no_audio.setChecked(False)
-        fa.addRow(_api.row_with_info(self.ck_no_audio, "Полностью вырезает звуковую дорожку из видео (-an). Остальные настройки звука выше становятся неактуальны."))
+        fa.addRow(_api.row_with_info(self.ck_no_audio, "Полностью вырезает звуковую дорожку из видео."))
 
         self._deg_group = [self._lbl_samplebit, self.s_hz, self.ck_u8,
                            self._lbl_lowpass, self.s_lp,

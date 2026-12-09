@@ -105,6 +105,8 @@ excludes = [
     # Controls. Ни один из них в программе не используется.
     'PyQt6.QtWebEngineCore', 'PyQt6.QtWebEngineWidgets', 'PyQt6.QtWebEngineQuick',
     'PyQt6.QtQuick3D', 'PyQt6.QtQuickWidgets.QtQuick3D',
+    # Dev-only редактор подсказок: никогда не включаем в релизную сборку.
+    'si_hyx_parts.widgets.dev_tooltip_editor',
 ]
 
 # Что из притащенного хуком Qt Quick выбрасываем. Проверялось замером: без

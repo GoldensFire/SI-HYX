@@ -543,9 +543,12 @@ class EditTabExportMixin:
         # на ПРЕДЫДУЩИЙ кадр — экспорт начинался не с того кадра, что в превью.
         try:
             in_text = self.in_time_edit.text()
-            out_text = self.out_time_edit.text()
             if in_text != _api.s_to_time(self.current_in):
                 in_s = max(0.0, min(_api.time_to_s(in_text), self.duration))
+        except Exception:
+            pass
+        try:
+            out_text = self.out_time_edit.text()
             if out_text != _api.s_to_time(self.current_out):
                 out_s = max(0.0, min(_api.time_to_s(out_text), self.duration))
         except Exception:

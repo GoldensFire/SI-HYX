@@ -157,9 +157,10 @@ class EditTabSubtitleSyncMixin:
             _api.msgbox_information(self, "Субтитры",
                                     "У файла нет звука — синхронизировать не по чему.")
             return
-        cues_now = list(getattr(self, "_sub_cues", None) or [])
-        ass_path = getattr(self, "_ass_path", None)
-        if not (getattr(self, "_sub_use_ass", False) and ass_path
+        full_ready = getattr(self, "_sub_full_ready", True)
+        cues_now = list(getattr(self, "_sub_cues", None) or []) if full_ready else []
+        ass_path = getattr(self, "_ass_path", None) if full_ready else None
+        if not (full_ready and getattr(self, "_sub_use_ass", False) and ass_path
                 and _api.os.path.exists(ass_path)):
             ass_path = None
         styled = codec in ('ass', 'ssa', 'mov_text')

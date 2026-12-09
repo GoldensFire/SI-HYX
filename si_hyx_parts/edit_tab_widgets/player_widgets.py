@@ -75,7 +75,7 @@ class VolumeLabel(_api.QLabel):
         super().__init__(parent)
         self._slider_getter = slider_getter
         self.setCursor(_api.Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Клик — выключить/включить звук, колёсико — громкость")
+        self.setToolTip("Громкость")
         self.update_glyph(100)
 
     def update_glyph(self, vol):

@@ -12,17 +12,17 @@ Pillow==13.0.0             # ниже 13.0.0 — 41 CVE (см. dependabot), не
 pillow-heif==1.9.0
 requests==2.34.2
 httpx[http2]==0.29.0        # MangaLib public API; supported HTTP/2 transport
-google-auth==2.63.1        # OAuth service account / ADC для Google Chirp 3 HD
+google-auth==2.63.3        # OAuth service account / ADC для Google Chirp 3 HD
 PixivPy3==3.7.5           # поиск артов Pixiv по refresh token пользователя
 tzdata==2026.6             # суточная квота Gemini сбрасывается по Pacific Time
 certifi==2026.11.20          # корневые сертификаты; освежать при каждом релизе
-cryptography==50.0.2        # проверка Ed25519-подписи manifest.json при автообновлении
+cryptography==51.0.1        # проверка Ed25519-подписи manifest.json при автообновлении
 
 # --- Загрузчик ---
 # Единственный пакет БЕЗ пина: yt-dlp чинит поломки YouTube/TikTok/… релизами
 # раз в несколько дней, закрепить версию = получить нерабочую загрузку.
 yt-dlp
-playwright==1.65.2        # Alloha: живая сессия в установленном Edge/Chrome, без загрузки браузера
+playwright==1.65.3        # Alloha: живая сессия в установленном Edge/Chrome, без загрузки браузера
 
 # --- Вкладка «SiQuester» (по умолчанию выключена) ---
 # Дают настоящие звуковые волны и точный LUFS (ITU-R BS.1770-4). Без них вкладка
@@ -45,8 +45,8 @@ SudachiDict-core==20261015
 # варианты уже стоят: pip uninstall -y opencv-python opencv-contrib-python
 opencv-python-headless==5.1.0.95
 onnxruntime==1.32.0
-rapidocr==3.10.0           # локальное OCR через ONNX; требует opencv-python-headless
-rapidfuzz==3.14.6          # устойчивое сопоставление надписи с вариантами названия
+rapidocr==3.10.1           # локальное OCR через ONNX; требует opencv-python-headless
+rapidfuzz==3.14.7          # устойчивое сопоставление надписи с вариантами названия
 # Ускорение на видеокарте (в РАЗЫ быстрее). Ставить можно ТОЛЬКО ОДИН пакет
 # onnxruntime* — они конфликтуют; код сам выберет CUDA → DirectML → CPU:
 #   NVIDIA:           pip uninstall onnxruntime && pip install onnxruntime-gpu

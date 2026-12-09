@@ -2,13 +2,92 @@
 # SI-HYX — Copyright (C) 2026 GoldensFire; GNU GPL v3 or later.
 # See LICENSE and the public module for attribution and API.
 """Подсказки при наведении: всплывающее окно и менеджер наведения. Public namespace: widgets."""
+import ctypes as _ctypes
+import os as _os
+import sys as _sys
 import time
 import widgets as _api
 from PyQt6.QtGui import QCursor, QPalette
-from PyQt6.QtWidgets import QStylePainter
+from PyQt6.QtWidgets import QGroupBox, QStyleOptionGroupBox, QStylePainter
 from .info_tip_frame import source_is_current
 from weakref import ref
 from PyQt6.QtCore import Qt
+
+
+_SCREENSHOT_KEYS = frozenset((
+    Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
+    Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+    Qt.Key.Key_Print, Qt.Key.Key_SysReq,
+))
+
+_SCREENSHOT_PROCS = frozenset((
+    "screenclippinghost.exe", "snippingtool.exe", "snipandsketch.exe",
+    "sharex.exe", "lightshot.exe", "flameshot.exe", "greenshot.exe",
+    "picpick.exe", "gyazo.exe", "monosnap.exe", "joxi.exe",
+))
+
+
+def _is_screenshot_key_event(ev) -> bool:
+    """Клавиши-модификаторы, PrintScreen и сочетания с Win (напр. Win+Shift+S)
+    не должны прятать всплывающую подсказку."""
+    try:
+        key = ev.key()
+        mods = ev.modifiers()
+    except Exception:
+        return False
+    if key in _SCREENSHOT_KEYS:
+        return True
+    if mods & Qt.KeyboardModifier.MetaModifier:
+        return True
+    return False
+
+
+def _is_screenshot_capture_active() -> bool:
+    """True на Windows во время захвата скриншота (Win+Shift+S, PrintScreen,
+    оверлей Snipping Tool / ShareX и т.п.), чтобы подсказка осталась на снимке."""
+    if _sys.platform != "win32":
+        return False
+    try:
+        user32 = _ctypes.windll.user32
+        # Физически зажаты Win (левая/правая) или PrintScreen.
+        for vk in (0x5B, 0x5C, 0x2C):
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                return True
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = _ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, _ctypes.byref(pid))
+        if not pid.value:
+            return False
+        kernel32 = _ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not hproc:
+            return False
+        try:
+            buf = _ctypes.create_unicode_buffer(512)
+            size = _ctypes.c_ulong(len(buf))
+            if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, _ctypes.byref(size)):
+                exe = _os.path.basename(buf.value).lower()
+                if exe in _SCREENSHOT_PROCS:
+                    return True
+        finally:
+            kernel32.CloseHandle(hproc)
+    except Exception:
+        pass
+    return False
+
+
+def _dev_tip_editor():
+    """Dev-only редактор подсказок (в релизной сборке всегда None)."""
+    if getattr(_sys, "frozen", False):
+        return None
+    try:
+        from .dev_tooltip_editor import get_dev_tooltip_editor
+        return get_dev_tooltip_editor()
+    except Exception:
+        return None
 
 
 # --- Информационные подсказки "ⓘ" для пунктов настроек ---
@@ -57,18 +136,28 @@ class _InfoTipPopup(_api.QLabel):
     def _fit_size(self, text):
         """Ставит текст и приводит попап к его настоящему размеру.
 
-        adjustSize() у QLabel со словопереносом даёт высоту для ЭВРИСТИЧЕСКОЙ
-        ширины, а не для той, до которой попап реально ужат maximumWidth: у
-        длинных подсказок (кнопки с абзацем пояснения) высота получалась
-        заниженной в разы. По ней же считался вылет за край экрана — поэтому
-        подсказка «не помещалась» и уезжала под панель задач, хотя сдвиг
-        рассчитывался. Досчитываем высоту через heightForWidth."""
+        При включённом wordWrap() QLabel::sizeHint() применяет эвристику
+        соотношения сторон и сжимает даже короткую фразу из двух слов до
+        двух строк, а длинный абзац — в узкую колонку с заниженной высотой.
+        Поэтому сначала замеряем естественную ширину без переноса: если
+        текст влезает в maximumWidth(), показываем его без лишних переносов;
+        иначе ужимаем ровно до maximumWidth() и считаем высоту через
+        heightForWidth()."""
+        self.setWordWrap(False)
         self.setText(text)
-        self.adjustSize()
-        w = min(self.width(), self.maximumWidth())
-        h = self.height()
-        if self.wordWrap():
-            h = max(h, self.heightForWidth(w) or 0)
+        unwrapped = self.sizeHint()
+        max_w = self.maximumWidth()
+        if unwrapped.width() <= max_w:
+            w, h = unwrapped.width(), unwrapped.height()
+            self.setWordWrap(True)
+            h_wrap = self.heightForWidth(w) or 0
+            if h_wrap > h:
+                w = min(w + 2, max_w)
+                h = max(h, self.heightForWidth(w) or 0)
+        else:
+            self.setWordWrap(True)
+            w = max_w
+            h = max(unwrapped.height(), self.heightForWidth(w) or 0)
         self.resize(w, h)
 
     def _place(self, x, y, flip_top, screen_geo):
@@ -87,6 +176,9 @@ class _InfoTipPopup(_api.QLabel):
         except Exception:
             pass
         self.move(x, y); self.show(); self.raise_()
+        dev = _dev_tip_editor()
+        if dev is not None:
+            dev.on_popup_shown(self)
 
     def show_for(self, badge, text):
         if _api.QApplication.activePopupWidget() is not None:
@@ -99,15 +191,40 @@ class _InfoTipPopup(_api.QLabel):
             return
         self._prepare_new_tip(badge, managed=True)
         self._fit_size(text)
+        # Для высокого QGroupBox (напр. «Дописать варианты названий») нижний край
+        # всего виджета находится на сотни пикселей ниже заголовка/галочки —
+        # привязываем подсказку непосредственно к заголовку группы.
+        anchor_rect = badge.rect()
+        if isinstance(badge, QGroupBox) and badge.title():
+            try:
+                opt = QStyleOptionGroupBox()
+                badge.initStyleOption(opt)
+                st = badge.style()
+                lbl_r = st.subControlRect(
+                    _api.QStyle.ComplexControl.CC_GroupBox, opt,
+                    _api.QStyle.SubControl.SC_GroupBoxLabel, badge)
+                chk_r = st.subControlRect(
+                    _api.QStyle.ComplexControl.CC_GroupBox, opt,
+                    _api.QStyle.SubControl.SC_GroupBoxCheckBox, badge)
+                if lbl_r.isValid() and chk_r.isValid():
+                    title_r = lbl_r.united(chk_r)
+                elif lbl_r.isValid():
+                    title_r = lbl_r
+                else:
+                    title_r = chk_r
+                if title_r.isValid() and title_r.height() > 0:
+                    anchor_rect = title_r
+            except Exception:
+                pass
         # Ниже-правее значка — курсор на значке не попадёт на попап (иначе цикл).
-        gp = badge.mapToGlobal(badge.rect().bottomLeft())
+        gp = badge.mapToGlobal(anchor_rect.bottomLeft())
         try:
             scr = badge.screen()
             sg = scr.availableGeometry() if scr else None
         except Exception:
             sg = None
         # Не влезло снизу — показываем над самим виджетом (его верхний край).
-        top = badge.mapToGlobal(badge.rect().topLeft()).y()
+        top = badge.mapToGlobal(anchor_rect.topLeft()).y()
         self._place(gp.x(), gp.y() + 4, top, sg)
 
     def show_at(self, global_point, text, owner=None, managed=False, region=None):
@@ -140,11 +257,17 @@ class _InfoTipPopup(_api.QLabel):
         # Когда спрятана последняя подсказка: следующая в ближайшие секунды
         # показывается без задержки (HoverTipManager.TIP_ASLEEP_MS).
         self._hidden_at = time.monotonic()
+        dev = _dev_tip_editor()
+        if dev is not None:
+            dev.on_popup_hidden(self)
         super().hideEvent(event)
 
     def hide_for(self, widget):
         """Уход старого виджета не должен закрывать подсказку нового."""
         if self._anchor == id(widget):
+            dev = _dev_tip_editor()
+            if dev is not None and dev.defer_hide(self):
+                return
             self.hide()
 
     def _prepare_new_tip(self, owner, point=None, managed=False, region=None):
@@ -343,6 +466,13 @@ class HoverTipManager(_api.QObject):
         self._wake_version = 0
         self._wake_timer.timeout.connect(
             lambda: self._refresh_hover_tip(self._wake_version))
+        self._disabled_watch = _api.QTimer(self)
+        self._disabled_watch.setInterval(120)
+        self._disabled_watch.timeout.connect(self._poll_disabled_anchor)
+        self._screenshot_hold_until = 0.0
+        self._screenshot_watch = _api.QTimer(self)
+        self._screenshot_watch.setInterval(300)
+        self._screenshot_watch.timeout.connect(self._poll_screenshot_watch)
 
     @classmethod
     def _tip_at(cls, point):
@@ -378,12 +508,22 @@ class HoverTipManager(_api.QObject):
                 and (point - self._hover_pos).manhattanLength() > 2):
             _api.QTimer.singleShot(40, lambda: self._settle_hover_tip(version))
             return
-        owner, text, is_item = self._tip_at(point)
         popup = _api._InfoTipPopup.instance()
+        dev = _dev_tip_editor()
+        if dev is not None and dev.is_pointer_on_edit_button():
+            return
+        owner, text, is_item = self._tip_at(point)
         if owner is None:
+            if dev is not None and dev.is_pointer_in_tip_zone(popup):
+                return
             if popup._hover_managed:
+                if dev is not None and dev.defer_hide(popup):
+                    return
                 popup.hide()
             return
+        if (dev is not None and popup.isVisible()
+                and (popup._anchor != id(owner) or popup.text() != text)):
+            dev.cancel_defer()
         wait = self._wake_at - time.monotonic()
         if wait > 0 and not popup.isVisible():
             # Версия наведения — как у отложенного вызова: устаревший таймер
@@ -397,6 +537,70 @@ class HoverTipManager(_api.QObject):
                 popup.show_at(point, text, owner=owner, managed=True)
         else:
             popup.show_for(owner, text)
+        try:
+            if not owner.isEnabled():
+                if not self._disabled_watch.isActive():
+                    self._disabled_watch.start()
+            elif self._disabled_watch.isActive():
+                self._disabled_watch.stop()
+        except RuntimeError:
+            self._disabled_watch.stop()
+
+    def _poll_disabled_anchor(self):
+        """Отслеживает уход курсора с отключённого виджета (Qt не шлёт ему Leave)."""
+        popup = _api._InfoTipPopup.instance()
+        if not popup.isVisible():
+            self._disabled_watch.stop()
+            return
+        anchor = getattr(popup, "_anchor_obj", None)
+        if anchor is None:
+            self._disabled_watch.stop()
+            return
+        try:
+            if anchor.isEnabled():
+                self._disabled_watch.stop()
+                return
+        except RuntimeError:
+            self._disabled_watch.stop()
+            popup.hide()
+            return
+        dev = _dev_tip_editor()
+        if dev is not None and dev.is_pointer_on_edit_button():
+            return
+        point = QCursor.pos()
+        owner, text, _ = self._tip_at(point)
+        if owner is anchor and text == popup.text():
+            return
+        if owner is not None:
+            self._hover_pos = point
+            self._hover_version += 1
+            self._wake_at = 0.0
+            if dev is not None:
+                dev.cancel_defer()
+            popup.hide()
+            self._queue_hover_tip()
+            return
+        if dev is not None and dev.is_pointer_in_tip_zone(popup):
+            return
+        if dev is not None and dev.defer_hide(popup):
+            return
+        self._disabled_watch.stop()
+        popup.hide()
+
+    def _poll_screenshot_watch(self):
+        """Держит подсказку открытой, пока активен оверлей скриншота (Win+Shift+S),
+        и прячет её, если после скриншота фокус ушёл в другое окно."""
+        popup = _api._InfoTipPopup.instance()
+        if not popup.isVisible():
+            self._screenshot_watch.stop()
+            return
+        if _api.QApplication.activeWindow() is not None:
+            self._screenshot_watch.stop()
+            return
+        if _is_screenshot_capture_active() or time.monotonic() < self._screenshot_hold_until:
+            return
+        self._screenshot_watch.stop()
+        popup.hide()
 
     def _settle_hover_tip(self, version):
         if version != self._hover_version:
@@ -421,7 +625,13 @@ class HoverTipManager(_api.QObject):
             self._last_pointer_timestamp = timestamp
         point = ev.globalPosition().toPoint()
         popup = _api._InfoTipPopup.instance()
+        dev = _dev_tip_editor()
+        if dev is not None and (dev.is_edit_widget(obj)
+                                or dev.is_pointer_on_edit_button()):
+            return
         owner, text, _ = self._tip_at(point)
+        if owner is None and dev is not None and dev.is_pointer_in_tip_zone(popup):
+            return
         self._hover_pos = point
         self._hover_version += 1
         now = time.monotonic()
@@ -440,7 +650,12 @@ class HoverTipManager(_api.QObject):
                                                  popup._source_region))
             if not custom_here and (owner is None or popup._anchor != id(owner)
                                     or popup.text() != text):
-                popup.hide()
+                if dev is not None and owner is None and dev.defer_hide(popup):
+                    pass
+                else:
+                    if dev is not None:
+                        dev.cancel_defer()
+                    popup.hide()
         self._queue_hover_tip()
 
     # Фильтр стоит на ВСЁМ приложении и зовётся из C++ на каждое событие Qt
@@ -454,8 +669,8 @@ class HoverTipManager(_api.QObject):
             T = _api.QEvent.Type
             cls._HANDLED_EVENTS = frozenset((
                 T.Show, T.Enter, T.MouseMove, T.Polish, T.Resize, T.Paint,
-                T.Wheel, T.MouseButtonPress, T.ToolTip, T.Hide, T.Move,
-                T.ChildRemoved, T.Leave, T.KeyPress, T.WindowDeactivate))
+                T.Wheel, T.MouseButtonPress, T.ContextMenu, T.ToolTip, T.Hide,
+                T.Move, T.ChildRemoved, T.Leave, T.KeyPress, T.WindowDeactivate))
         return cls._HANDLED_EVENTS
 
     # Колесо над полями (WheelBlocker главного окна) — тем же фильтром, а не
@@ -530,7 +745,15 @@ class HoverTipManager(_api.QObject):
             # focusOut сам убирает выделение, а спинбокс заодно дочитывает
             # набранное (editingFinished), как при обычном уходе.
             if et == _api.QEvent.Type.MouseButtonPress:
+                dev = _dev_tip_editor()
+                if dev is not None and dev.handle_mouse_press(obj, ev):
+                    return True
                 self._release_spinbox_focus(obj)
+            if et == _api.QEvent.Type.ContextMenu:
+                dev = _dev_tip_editor()
+                if dev is not None and dev.should_suppress_context_menu():
+                    ev.accept()
+                    return True
             if et == _api.QEvent.Type.ToolTip:
                 if not isinstance(obj, _api.QWidget):
                     return False
@@ -547,6 +770,17 @@ class HoverTipManager(_api.QObject):
                         return True
                     current = current.parentWidget()
                 if self._item_tip(obj, ev.pos()):
+                    self._wake_at = 0.0
+                    self._queue_hover_tip()
+                    return True
+                # Отключённые виджеты не получают Enter/MouseMove, а ToolTip
+                # Qt шлёт их активному родителю: проверяем виджет прямо под
+                # курсором через _tip_at, чтобы подсказки показывались везде.
+                gp = ev.globalPos() if hasattr(ev, "globalPos") else QCursor.pos()
+                tip_owner, tip_text, _ = self._tip_at(gp)
+                if tip_owner is not None and tip_text:
+                    self._hover_pos = gp
+                    self._hover_version += 1
                     self._wake_at = 0.0
                     self._queue_hover_tip()
                     return True
@@ -571,13 +805,45 @@ class HoverTipManager(_api.QObject):
             # реакции на Hide.
             if et == _api.QEvent.Type.Leave:
                 popup = _api._InfoTipPopup.instance()
-                if popup._anchor is None:
-                    popup.hide()
+                if (popup.isVisible()
+                        and _api.QApplication.activeWindow() is None
+                        and (_is_screenshot_capture_active()
+                             or time.monotonic() < self._screenshot_hold_until)):
+                    if not self._screenshot_watch.isActive():
+                        self._screenshot_watch.start()
+                    return False
+                dev = _dev_tip_editor()
+                if dev is not None and dev.is_edit_widget(obj):
+                    dev.defer_hide(popup)
+                elif popup._anchor is None:
+                    if not (dev is not None and dev.defer_hide(popup)):
+                        popup.hide()
                 else:
                     popup.hide_for(obj)
             elif et in (_api.QEvent.Type.MouseButtonPress, _api.QEvent.Type.KeyPress,
                         _api.QEvent.Type.Wheel,
                         _api.QEvent.Type.WindowDeactivate):
+                if et == _api.QEvent.Type.KeyPress and _is_screenshot_key_event(ev):
+                    self._screenshot_hold_until = time.monotonic() + 1.5
+                    return False
+                if (et == _api.QEvent.Type.WindowDeactivate
+                        and _api._InfoTipPopup.instance().isVisible()
+                        and (_is_screenshot_capture_active()
+                             or time.monotonic() < self._screenshot_hold_until)):
+                    if not self._screenshot_watch.isActive():
+                        self._screenshot_watch.start()
+                    return False
+                dev = _dev_tip_editor()
+                if (et == _api.QEvent.Type.MouseButtonPress
+                        and dev is not None and dev.is_edit_widget(obj)):
+                    return False
+                if (et == _api.QEvent.Type.WindowDeactivate
+                        and dev is not None
+                        and (dev.is_edit_widget(_api.QApplication.activeWindow())
+                             or dev.is_edit_widget(_api.QApplication.widgetAt(QCursor.pos())))):
+                    return False
+                if dev is not None:
+                    dev.cancel_defer()
                 _api._InfoTipPopup.instance().hide()
         except Exception:
             pass

@@ -40,11 +40,16 @@ class PhotoExportDialog(ProcessMirrorMixin, QDialog):
         row.addWidget(self.cmb_mode, 1)
         lay.addLayout(row)
 
+        is_merger = getattr(photo_tab, "__class__", None).__name__ == "PhotoMergerTab"
+        where_hint = (
+            "файл склейки ложится рядом с исходными файлами."
+            if is_merger else
+            "файл <имя>_photo ложится в папку сохранения этой вкладки."
+        )
         info = _api.QLabel(
             "Ниже — те же настройки, что в группе «Изображения» вкладки «Обработка»: "
             "правка здесь меняет их и там, и наоборот. Перезапись исходника и папка "
-            "экспорта «Обработки» к фото не относятся — файл <имя>_photo ложится в "
-            "папку сохранения этой вкладки.")
+            f"экспорта «Обработки» к фото не относятся — {where_hint}")
         info.setWordWrap(True)
         info.setStyleSheet("color:#a6adc8; font-size:11px;")
         lay.addWidget(info)

@@ -9,11 +9,10 @@ def build_controls(tab, grid, row: int) -> None:
     tab.chk_manga_gemini = _api.QCheckBox("Проверять названия на страницах")
     tab.chk_manga_gemini.setChecked(True)
     tab.chk_manga_gemini.setToolTip(
-        "Перед добавлением выбранный способ смотрит саму страницу. Если видно "
-        "название манги (титул главы, колонтитул, логотип, титры "
-        "переводчиков), берётся другая страница той же манги.\n"
-        "Для режима Gemini нужен ключ (Настройки → «Ключи API»). OCR "
-        "работает локально; при сомнениях использует Gemini, если ключ есть.")
+        "Проверяется страница манги на наличие названия тайтла, если находит - "
+        "берёт другую страницу.\n"
+        "Для режима Gemini нужен ключ. OCR работает локально; при сомнениях "
+        "использует Gemini, если ключ есть.")
     tab.cb_manga_gemini_model = _api.QComboBox()
     for model in _api.GEMINI_MODELS:
         tab.cb_manga_gemini_model.addItem(model, model)
@@ -32,12 +31,8 @@ def build_controls(tab, grid, row: int) -> None:
         "Сцена с персонажами из вебтуна (Gemini)")
     tab.chk_manga_character_crop.setChecked(True)
     tab.chk_manga_character_crop.setToolTip(
-        "Gemini просматривает манхву и маньхуа, включая короткие куски страниц, "
-        "и длинные ленты манги. Соседние куски соединяются, чтобы сохранить "
-        "лицо целиком. Большие пустые поля обрезаются. Готовая вырезка "
-        "проверяется отдельно: одни реплики, обрубки лица и пустые области "
-        "отклоняются. Книжные страницы японской манги сохраняются целиком. "
-        "Нужен ключ Gemini.")
+        "Gemini просматривает вебтуны и берёт угадываемые страницы, где есть "
+        "персонажи.")
     box.addWidget(tab.chk_manga_character_crop)
     box.addWidget(tab.chk_manga_gemini)
     tab.cb_manga_title_mode = _api.QComboBox()

@@ -10,9 +10,7 @@ def build_controls(tab):
     # Имена pixel оставлены для совместимости формы, настроек и долей пака.
     tab.chk_pixel = _api.QCheckBox("Кадры с эффектами")
     tab.chk_pixel.setToolTip(
-        "Кадр аниме превращается в ролик и постепенно раскрывается.\n"
-        "Выберите один эффект или случайный из отмеченных.\n"
-        "Кадры берутся из тех же источников, что и обычные вопросы по кадру.")
+        "Кадр аниме превращается в ролик и постепенно раскрывается.")
     tab.chk_pixel.toggled.connect(tab._on_pixel_toggled)
     tab.box_pixel = _api.SettingsBox()
     grid = _api.QGridLayout(tab.box_pixel)
@@ -54,8 +52,7 @@ def build_controls(tab):
     tab.sp_frame_preset.setValue(_api.VIDEO_PRESET)
     tab.sp_frame_preset.setToolTip(
         "Пресет кодирования кадров с эффектами, включая DVD-заставку.\n"
-        "13 — самый быстрый, 0 — самый медленный. Значение можно вписать.\n"
-        "У песенных роликов и сакуги свои пресеты.")
+        "13 — самый быстрый, 0 — самый медленный.")
     grid.addWidget(tab._lab("Пресет кодирования"), 2, 0)
     grid.addWidget(tab.sp_frame_preset, 2, 1)
     _build_dvd_folder(tab, grid, 3)
@@ -85,9 +82,8 @@ def _build_dvd_folder(tab, grid, row: int) -> None:
     tab.ed_dvd_folder = _api.QLineEdit()
     tab.ed_dvd_folder.setPlaceholderText("не задана — прямоугольник окно в кадр")
     tab.ed_dvd_folder.setToolTip(
-        "Папка с картинками и видео (подпапки тоже). Прямоугольник заставки\n"
-        "показывает случайный файл отсюда и меняет его при каждом отскоке;\n"
-        "форма прямоугольника — как у файла. Видео идёт без звука.")
+        "Папка с картинками и видео. Прямоугольник заставки\n"
+        "показывает случайный файл отсюда и меняет его при каждом отскоке.")
     tab.btn_dvd_folder = _api.QToolButton()
     tab.btn_dvd_folder.setText("…")
     tab.btn_dvd_folder.clicked.connect(lambda: _pick_dvd_folder(tab))
@@ -104,8 +100,7 @@ def _build_dvd_fps(tab, grid, row: int) -> None:
     for fps in DVD_FPS_CHOICES:
         tab.cb_dvd_fps.addItem(str(fps), fps)
     tab.cb_dvd_fps.setToolTip(
-        "Частота кадров ролика с DVD-заставкой. 60 — движение плавнее,\n"
-        "но ролик тяжелее и собирается примерно вдвое дольше.")
+        "Частота кадров ролика с DVD-заставкой.")
     tab.cb_dvd_fps.currentIndexChanged.connect(tab._refresh_pixel_hint)
     grid.addWidget(tab.lbl_dvd_fps, row, 0)
     grid.addWidget(tab.cb_dvd_fps, row, 1)

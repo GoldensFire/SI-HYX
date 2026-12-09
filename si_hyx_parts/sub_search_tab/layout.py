@@ -231,8 +231,7 @@ class SubSearchLayoutMixin:
                           ".siq-паков — как в ShikimoriHYX."))
         self.chk_excl_fr = _api.QCheckBox("Вместе с их франшизами")
         self.chk_excl_fr.setChecked(True)
-        self.chk_excl_fr.setToolTip("Пак с «Наруто» исключает и «Наруто: Ураганные "
-                                    "хроники», и фильмы той же франшизы Shikimori.")
+        self.chk_excl_fr.setToolTip("Например: пак с «Наруто» исключает и «Наруто: Ураганные хроники»")
         self.chk_excl_fr.toggled.connect(self._on_excl_fr_toggled)
         pl.addWidget(self.chk_excl_fr)
         btns = _api.QHBoxLayout(); btns.setSpacing(6)

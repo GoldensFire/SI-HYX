@@ -2,7 +2,11 @@
 # SI-HYX — Copyright (C) 2026 GoldensFire; GNU GPL v3 or later.
 # See LICENSE and the public module for attribution and API.
 """PhotoMergerTab. Public namespace: photo_tab."""
+import tempfile
+import uuid
+
 import photo_tab as _api
+import photo_export
 
 
 class PhotoMergerTab(_api.QWidget):
@@ -17,6 +21,12 @@ class PhotoMergerTab(_api.QWidget):
     def __init__(self, main_window):
         super().__init__()
         self.main = main_window
+        self.export_mode = photo_export.EXPORT_LOSSLESS
+        self._export_dlg = None
+        self._export_worker = None
+        self._export_tmp = None
+        self._export_items = None
+        self._export_count = 0
         self._build_ui()
 
     def insert_mode_switch(self, widget):
@@ -129,7 +139,24 @@ class PhotoMergerTab(_api.QWidget):
         self.btn_merge_new = _api._icon_btn("Объединить", 'fa5s.object-group', color='#1e1e2e')
         self.btn_merge_new.setObjectName("b_run")
         self.btn_merge_new.clicked.connect(lambda: self._do_merge(force_all=True))
-        left.addWidget(self.btn_merge_new)
+        # Шестерёнка рядом — тип экспорта и настройки «Обработки» для сжатого
+        # сохранения (PhotoExportDialog), как в «Редактировании фото».
+        self.btn_export_settings = _api._icon_btn("", 'fa5s.cog', size=16)
+        self.btn_export_settings.setFixedWidth(36)
+        self.btn_export_settings.setFocusPolicy(_api.Qt.FocusPolicy.NoFocus)
+        self.btn_export_settings.setToolTip(
+            "Настройки экспорта: выбранный формат или сразу сжатым файлом настройками "
+            "вкладки «Обработка» (формат, лимит размера, разрешение)")
+        self.btn_export_settings.clicked.connect(self._open_export_settings)
+        row_merge = _api.QHBoxLayout(); row_merge.setSpacing(6)
+        row_merge.addWidget(self.btn_merge_new, 1)
+        row_merge.addWidget(self.btn_export_settings, 0)
+        left.addLayout(row_merge)
+        self.lbl_export_mode = _api.QLabel()
+        self.lbl_export_mode.setWordWrap(True)
+        self.lbl_export_mode.setStyleSheet("color:#7f849c; font-size:11px;")
+        left.addWidget(self.lbl_export_mode)
+        self._refresh_export_label()
 
         # ── ПРАВО: крупный просмотр результата (2/3) ─────────
         # Холст справа одинаков с подвкладкой «Редактирование фото»: тот же тёмный
@@ -235,10 +262,66 @@ class PhotoMergerTab(_api.QWidget):
         self._last_result_path = ""
         self.btn_preview_fs.hide()
 
+    # ── Тип экспорта (шестерёнка у «Объединить») ────────────────────────────
+    def set_export_mode(self, mode, save=True):
+        """Обычный формат склейки или сразу сжатие настройками «Обработки»."""
+        mode = mode if mode in photo_export.EXPORT_MODE_KEYS else photo_export.EXPORT_LOSSLESS
+        changed = mode != self.export_mode
+        self.export_mode = mode
+        self._refresh_export_label()
+        if changed and save:
+            saver = getattr(self.main, "_save_settings_soon", None)
+            if callable(saver):
+                try:
+                    saver()
+                except Exception:
+                    pass
+
+    def _refresh_export_label(self):
+        lbl = getattr(self, "lbl_export_mode", None)
+        if lbl is None:
+            return
+        is_proc = self.export_mode == photo_export.EXPORT_PROCESS
+        if hasattr(self, "cmb_fmt"):
+            self.cmb_fmt.setEnabled(not is_proc)
+        if is_proc:
+            lbl.setText("Экспорт: настройками «Обработки» (сжатие)")
+            self.btn_merge_new.setToolTip(
+                "Объединить и сразу сохранить сжатым — формат, лимит размера и "
+                "разрешение из вкладки «Обработка» (шестерёнка рядом)")
+        else:
+            lbl.setText("Экспорт: формат склейки (отправит в «Обработку»)")
+            self.btn_merge_new.setToolTip(
+                "Объединить выбранные изображения в выбранном формате и добавить "
+                "результат в очередь вкладки «Обработка»")
+
+    def _open_export_settings(self):
+        tm = getattr(self.main, 'tab_media', None) if self.main is not None else None
+        if tm is None:
+            _api.msgbox_warning(self, "Внимание", "Вкладка «Обработка» недоступна.")
+            return
+        if self._export_dlg is None:
+            self._export_dlg = _api.PhotoExportDialog(self, tm, parent=self.main)
+        self._export_dlg.show()
+        self._export_dlg.raise_()
+        self._export_dlg.activateWindow()
+
+    def _show_preview_from_path(self, path):
+        pix = _api.QPixmap(path)
+        if pix.isNull():
+            return
+        prev_w = self.lbl_preview.parent().width() - 30
+        if prev_w < 80:
+            prev_w = 80
+        self.lbl_preview.setPixmap(
+            pix.scaledToWidth(prev_w, _api.Qt.TransformationMode.SmoothTransformation))
+
     # ── Core merge ──────────────────────────────────────────
     def _do_merge(self, force_all: bool):
         if not _api.Image:
             self.lbl_status.setText(_api.status_html('fa5s.times-circle', "Pillow не установлен (pip install Pillow)", '#f38ba8'))
+            return
+        if self._export_worker is not None and self._export_worker.isRunning():
             return
 
         items = self.file_list.get_all_items() if force_all else self.file_list.get_new_items()
@@ -247,10 +330,11 @@ class PhotoMergerTab(_api.QWidget):
             self.lbl_status.setText("Список пуст!")
             return
 
+        imgs = []
+        canvas = None
         try:
             paths = [it.data(0, _api.Qt.ItemDataRole.UserRole) for it in items]
             svg_white = self.ck_svg_white.isChecked()
-            imgs = []
             for p in paths:
                 im = _api.open_image_any(p)
                 # Прозрачный фон SVG по умолчанию станет чёрным при склейке —
@@ -264,18 +348,18 @@ class PhotoMergerTab(_api.QWidget):
                 imgs.append(im)
 
             vertical = self.rb_vert.isChecked()
+            use_process = self.export_mode == photo_export.EXPORT_PROCESS
 
             # Сохраняем прозрачность, если ВЫХОДНОЙ формат её поддерживает
-            # (PNG/WEBP/TIFF) и хотя бы у одной картинки есть альфа. Тогда холст —
-            # RGBA с прозрачным фоном. Иначе RGB на чёрном фоне (как раньше; JPEG
-            # альфу не умеет).
+            # (PNG/WEBP/TIFF) и хотя бы у одной картинки есть альфа. В режиме
+            # «Обработки» пишем временный PNG, поэтому альфу тоже сохраняем.
             ext, pil_fmt, save_kwargs = self._FMT_MAP[self.cmb_fmt.currentIndex()]
 
             def _has_alpha(im):
                 return (im.mode in ('RGBA', 'LA', 'PA', 'La', 'RGBa')
                         or (im.mode == 'P' and 'transparency' in im.info))
 
-            keep_alpha = (pil_fmt in ('PNG', 'WEBP', 'TIFF')
+            keep_alpha = ((use_process or pil_fmt in ('PNG', 'WEBP', 'TIFF'))
                           and any(_has_alpha(im) for im in imgs))
             cmode = 'RGBA' if keep_alpha else 'RGB'
             bg = (0, 0, 0, 0) if keep_alpha else (0, 0, 0)
@@ -311,19 +395,20 @@ class PhotoMergerTab(_api.QWidget):
 
             # ── Output path: всегда рядом с исходными файлами ──
             out_dir = _api.os.path.dirname(paths[0]) or "."
+            stem = f"merged_{_api.random.randint(1000, 9999)}"
 
-            out_path = _api.os.path.join(out_dir, f"merged_{_api.random.randint(1000, 9999)}.{ext}")
+            if use_process:
+                self._export_merged_processed(canvas, out_dir, stem, items, len(imgs))
+                return
+
+            out_path = _api.os.path.join(out_dir, f"{stem}.{ext}")
             canvas.save(out_path, format=pil_fmt, **save_kwargs)
 
             # ── Mark items ─────────────────────────────────
             self.file_list.mark_processed(items)
 
             # ── Preview ────────────────────────────────────
-            pix = _api.QPixmap(out_path)
-            prev_w = self.lbl_preview.parent().width() - 30
-            if prev_w < 80: prev_w = 80
-            self.lbl_preview.setPixmap(
-                pix.scaledToWidth(prev_w, _api.Qt.TransformationMode.SmoothTransformation))
+            self._show_preview_from_path(out_path)
             # Запоминаем результат и показываем кнопку «на весь экран».
             self._last_result_path = out_path
             self.btn_preview_fs.show()
@@ -351,9 +436,103 @@ class PhotoMergerTab(_api.QWidget):
             self.main.log(f"[Фото] Ошибка объединения: {exc}")
         finally:
             # Закрываем все PIL-изображения, чтобы избежать утечки памяти
-            for im in imgs if 'imgs' in dir() else []:
+            for im in imgs:
                 try: im.close()
                 except Exception: pass
+            if canvas is not None:
+                try: canvas.close()
+                except Exception: pass
+
+    def _export_merged_processed(self, canvas, out_dir, stem, items, count):
+        """Сжатие результата склейки настройками «Обработки» в фоне."""
+        tm = getattr(self.main, 'tab_media', None) if self.main is not None else None
+        if tm is None or not hasattr(tm, "_collect_settings"):
+            _api.msgbox_warning(self, "Внимание", "Вкладка «Обработка» недоступна.")
+            return
+        settings = tm._collect_settings()
+        tmp = _api.os.path.join(tempfile.gettempdir(),
+                                f"photo_merge_{uuid.uuid4().hex}.png")
+        canvas.save(tmp, format="PNG")
+        # Превью показываем сразу из временного PNG (AVIF QPixmap напрямую может не читать).
+        self._show_preview_from_path(tmp)
+        self._export_tmp = tmp
+        self._export_items = items
+        self._export_count = count
+        w = _api.PhotoExportWorker(tmp, out_dir, stem, settings, parent=self)
+        w.progress.connect(self._on_export_progress)
+        if hasattr(self.main, "log"):
+            w.log.connect(self.main.log)
+        w.done.connect(self._on_export_done)
+        w.failed.connect(self._on_export_failed)
+        w.finished.connect(self._on_export_finished)
+        self._export_worker = w
+        self.btn_merge_new.setEnabled(False)
+        self.lbl_status.setText(_api.status_html(
+            'fa5s.spinner', "Сжимаю настройками «Обработки»…", '#89b4fa'))
+        if hasattr(self.main, "clear_global_result"):
+            self.main.clear_global_result()
+        if hasattr(self.main, "update_global_progress"):
+            self.main.update_global_progress(0, "Сжатие фото…",
+                                             started_at=_api.time.monotonic(), running=True)
+        w.start()
+
+    def _on_export_progress(self, pct, label):
+        if hasattr(self.main, "update_global_progress"):
+            self.main.update_global_progress(int(pct), f"Фото: {label}")
+
+    def _on_export_done(self, out):
+        items = self._export_items or []
+        count = self._export_count
+        if items:
+            try:
+                self.file_list.mark_processed(items)
+            except Exception:
+                pass
+        self._last_result_path = out
+        self.btn_preview_fs.show()
+        self._reposition_preview_fs()
+        name = _api.os.path.basename(out)
+        try:
+            size = _api.os.path.getsize(out) // 1024
+        except OSError:
+            size = 0
+        self.lbl_status.setText(_api.status_html(
+            'fa5s.check-circle', f"Готово! {count} фото → {name} ({size} КБ)", '#a6e3a1'))
+        if hasattr(self.main, "update_global_progress"):
+            self.main.update_global_progress(100, f"Фото сохранено: {name}", running=False)
+        if hasattr(self.main, "set_global_result"):
+            self.main.set_global_result(out)
+        if hasattr(self.main, "log"):
+            self.main.log(f"[Фото] Объединено {count} файлов настройками «Обработки» → {out} ({size} КБ)")
+        try:
+            _api.play_done_sound()
+        except Exception:
+            pass
+
+    def _on_export_failed(self, err):
+        items = self._export_items or []
+        if items:
+            try:
+                self.file_list.mark_failed(items)
+            except Exception:
+                pass
+        self.lbl_status.setText(_api.status_html('fa5s.times-circle', f"Ошибка: {err}", '#f38ba8'))
+        if hasattr(self.main, "update_global_progress"):
+            self.main.update_global_progress(0, "Ошибка сжатия фото", running=False)
+        if hasattr(self.main, "log"):
+            self.main.log(f"[Фото] Ошибка сжатия склейки: {err}")
+        _api.msgbox_warning(self, "Ошибка", f"Не удалось сохранить сжатым:\n{err[:1500]}")
+
+    def _on_export_finished(self):
+        tmp, self._export_tmp = self._export_tmp, None
+        self._export_items = None
+        if tmp:
+            try:
+                _api.os.remove(tmp)
+            except OSError:
+                pass
+        self._export_worker = None
+        self.btn_merge_new.setEnabled(True)
 
 PhotoMergerTab.__module__ = _api.__name__
 _api.PhotoMergerTab = PhotoMergerTab

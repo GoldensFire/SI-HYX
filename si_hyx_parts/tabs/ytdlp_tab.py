@@ -110,21 +110,23 @@ class YtdlpTab(_api.QWidget):
         # (общая константа _ROW_H) — иначе ряд «выпадает» из ритма и отступ от
         # Прокси выглядит неровным.
         ho_kd = _api.QHBoxLayout(); ho_kd.setSpacing(4)
-        ho_kd.addWidget(_api.QLabel("Сер.:")); ho_kd.addWidget(self.kodik_ep)
-        ho_kd.addWidget(_api.QLabel("Озв.:")); ho_kd.addWidget(self.kodik_trans)
+        ho_kd.addWidget(_api.QLabel("Серия:")); ho_kd.addWidget(self.kodik_ep)
+        ho_kd.addWidget(_api.QLabel("Озвучка:")); ho_kd.addWidget(self.kodik_trans)
         ho_kd.addStretch()
 
         # URL + кнопки скачивания — слева (это «добавление»)
         left.addWidget(_api.QLabel("Ссылка для скачивания:"))
         left.addLayout(h)
-        fl.addRow(_api.label_with_info("Папка:", "Папка, куда сохраняются скачанные видео и аудио. "
+        fl.addRow(_api.label_with_info("Папка:", "Папка, куда сохраняются скачанные файлы. "
                                   ), ho)
-        fl.addRow(_api.label_with_info("Cookies:", "Файл cookies.txt для приватных/возрастных видео. Получите файл cookies через любое расширение браузера и выберите к нему путь. В ином случае, половина видео может не скачиваться"), ho_ck)
-        fl.addRow(_api.label_with_info("Прокси:", "Прокси для скачивания (yt-dlp). Помогает при блокировке YouTube провайдером. "
-                                  "Браузерный VPN тут не работает — нужен именно прокси. Примеры: http://127.0.0.1:8080, socks5://127.0.0.1:1080"), ho_px)
-        fl.addRow(_api.label_with_info("Kodik:", "Для сайтов с плеером Kodik (animego и т.п.): номер серии и название озвучки. "
-                                  "После вставки ссылки списки заполняются автоматически, в лог выводится число серий и доступные озвучки. "
-                                  "Примечание: 1080p на таких сайтах обычно апскейл, реальный максимум — 720p."), ho_kd)
+        fl.addRow(_api.label_with_info("Cookies:", "Файл cookies.txt для приватных/возрастных видео. Получите файл cookies "
+                                                   "через любое расширение браузера и выберите к нему путь. В ином случае, "
+                                                   "половина видео может не скачиваться."), ho_ck)
+        fl.addRow(_api.label_with_info("Прокси:", "Прокси для скачивания (yt-dlp). Помогает при блокировке YouTube "
+                                  "провайдером. Примеры: http://127.0.0.1:8080, socks5://127.0.0.1:1080"), ho_px)
+        fl.addRow(_api.label_with_info("Kodik:", "Для сайтов с плеером Kodik (animego и т.п.): номер серии и название "
+                                  "озвучки. Примечание: 1080p на таких сайтах обычно ложь, реальный "
+                                  "максимум — 720p."), ho_kd)
         # Единая высота строк Папка/Cookies/Прокси/Kodik.
         #
         # Глобальный STYLESHEET задаёт QPushButton{min-height:24px;
@@ -169,14 +171,15 @@ class YtdlpTab(_api.QWidget):
         self.c_q.setMaximumWidth(96); self.c_c.setMaximumWidth(72)
         self.c_s.setMaximumWidth(84); self.c_a.setMaximumWidth(120)
         self.chk_k = _api.QCheckBox("Force KF")
-        ho.addWidget(_api.QLabel("Кач.:")); ho.addWidget(self.c_q)
+        ho.addWidget(_api.QLabel("Качество:")); ho.addWidget(self.c_q)
         ho.addWidget(_api.info_badge("Максимальная высота видео. Качается лучшее видео до выбранной высоты + лучшее аудио, затем склейка."))
-        ho.addWidget(_api.QLabel("Конт.:")); ho.addWidget(self.c_c)
-        ho.addWidget(_api.info_badge("Контейнер для склейки: mp4 — макс. совместимость, mkv — SiQuester не поддерживает, webm — для VP9/Opus."))
+        ho.addWidget(_api.QLabel("Контейнер:")); ho.addWidget(self.c_c)
+        ho.addWidget(_api.info_badge("Контейнер: mp4 (по умолчанию) — макс. совместимость, mkv — SIQuester не "
+                                     "поддерживает, webm автоматически используется для VP9/Opus."))
         ho.addStretch()
         # Субтитры и язык — отдельной строкой
         ho_sl = _api.QHBoxLayout()
-        ho_sl.addWidget(_api.QLabel("Суб.:")); ho_sl.addWidget(self.c_s)
+        ho_sl.addWidget(_api.QLabel("Субтитры:")); ho_sl.addWidget(self.c_s)
         ho_sl.addWidget(_api.info_badge("Скачивать субтитры выбранного языка. all — все доступные дорожки субтитров."))
         ho_sl.addWidget(_api.QLabel("Язык:")); ho_sl.addWidget(self.c_a)
         ho_sl.addWidget(_api.info_badge("Предпочитаемая аудиодорожка — для видео с несколькими озвучками."))
@@ -184,7 +187,8 @@ class YtdlpTab(_api.QWidget):
         # Force KF — отдельной строкой (в ряд с Кач-во/Конт. не помещается).
         ho_kf = _api.QHBoxLayout()
         ho_kf.addWidget(self.chk_k)
-        ho_kf.addWidget(_api.info_badge("Force KF — точная нарезка по таймингам: вставляет ключевые кадры в точках реза. Точнее, но медленнее(понятия не имею, зачем оно)"))
+        ho_kf.addWidget(_api.info_badge("Force KF — точная нарезка по таймингам: вставляет ключевые кадры в "
+                                        "точках реза."))
         ho_kf.addStretch()
         v = _api.QVBoxLayout(); v.addLayout(ho); v.addLayout(ho_sl); v.addLayout(ho_kf)
 
@@ -225,7 +229,8 @@ class YtdlpTab(_api.QWidget):
 
         _time_lbl = _api.QHBoxLayout()
         _time_lbl.addWidget(_api.QLabel("Обрезка:"))
-        _time_lbl.addWidget(_api.info_badge("Обрезка: качается только отрезок от Start до End. Пусто = всё видео. Точность нарезки зависит от Force KF."))
+        _time_lbl.addWidget(_api.info_badge("Обрезка: можно выбрать тайминги что нужно скачать, вместо фулл файла. "
+                                            "Пусто = всё видео. Точность нарезки зависит от Force KF."))
         _time_lbl.addStretch()
         sliders_box.addLayout(_time_lbl)
         sliders_box.addWidget(self.slider_start); sliders_box.addWidget(self.slider_end)
