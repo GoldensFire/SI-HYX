@@ -179,19 +179,19 @@ def _app_version() -> str:
 # ── Маркеры режима ───────────────────────────────────────────────────────────
 
 def should_prompt_startup_migration() -> bool:
-    """True, если первый запуск в портативном режиме ещё не инициализирован."""
+    """True, если портативный режим ещё не инициализирован (нет ``.mode`` и
+    ``.migrated.json``). Учитывает и пользователей v0.8.0, у которых из-за
+    авто-выставления ``SI_HYX_DATA_DIR`` создался пустой ``data/config/settings.json``
+    без маркера ``.mode``."""
     if not (_app_paths.IS_PORTABLE and _app_paths.DATA_DIR):
         return False
-    if os.environ.get("SI_HYX_DATA_DIR", "").strip():
+    if _app_paths.is_explicit_data_dir():
         return False
     if os.path.isfile(_app_paths.system_mode_marker_path()):
         return False
     if os.path.isfile(_app_paths.mode_marker_path()):
         return False
     if os.path.isfile(_app_paths.migrated_marker_path()):
-        return False
-    settings_path = os.path.join(_app_paths.DATA_DIR, "config", "settings.json")
-    if os.path.isfile(settings_path):
         return False
     return True
 
@@ -259,7 +259,12 @@ def _remove_empty_dirs(root: str) -> None:
 
 # ── Сканирование старых системных данных ──────────────────────────────────────
 
-def scan_legacy_data(target_data_dir: str | None = None) -> LegacyScan:
+def scan_legacy_data(
+    target_data_dir: str | None = None,
+    *,
+    legacy_config_override: str | None = None,
+    include_system_extras: bool = True,
+) -> LegacyScan:
     """Сканирует старые системные папки SI-HYX и строит план переноса в *target_data_dir*."""
     target = os.path.abspath(
         target_data_dir or _app_paths.DATA_DIR or os.path.join(_app_paths.APP_DIR, "data")
@@ -337,7 +342,7 @@ def scan_legacy_data(target_data_dir: str | None = None) -> LegacyScan:
         g["bytes"] += sz
         g["file_count"] += cnt
 
-    old_cfg = _app_paths.legacy_config_dir()
+    old_cfg = os.path.abspath(legacy_config_override) if legacy_config_override else _app_paths.legacy_config_dir()
     if os.path.isdir(old_cfg) and not _same_path(old_cfg, cfg_dst) and not _is_subpath(old_cfg, target):
         legacy_roots.append(old_cfg)
         # 1) config files
@@ -378,35 +383,36 @@ def scan_legacy_data(target_data_dir: str | None = None) -> LegacyScan:
             _add_dir("caches", os.path.join(old_cfg, old_name),
                      os.path.join(cache_dst, new_name), new_name)
 
-    # SiQuesterHYX in home root
-    siq_old = _app_paths.legacy_siquester_paths()
-    siq_names = ("save.json", "tabs.json", "settings.json")
-    for src_p, dst_name in zip(siq_old, siq_names):
-        src_str = str(src_p)
-        if os.path.isfile(src_str):
-            legacy_roots.append(src_str)
-            _add_file("config", src_str, os.path.join(cfg_dst, "siquester", dst_name),
-                      f"SiQuester/{dst_name}")
+    if include_system_extras:
+        # SiQuesterHYX in home root
+        siq_old = _app_paths.legacy_siquester_paths()
+        siq_names = ("save.json", "tabs.json", "settings.json")
+        for src_p, dst_name in zip(siq_old, siq_names):
+            src_str = str(src_p)
+            if os.path.isfile(src_str):
+                legacy_roots.append(src_str)
+                _add_file("config", src_str, os.path.join(cfg_dst, "siquester", dst_name),
+                          f"SiQuester/{dst_name}")
 
-    # 4) LocalAppData models
-    old_local = _app_paths.legacy_local_app_dir()
-    if os.path.isdir(old_local) and not _is_subpath(old_local, target):
-        added_local = False
-        for sub in ("rapidocr-3.9.2", "anime-head-detect-v2.0s"):
-            src_sub = os.path.join(old_local, sub)
-            if os.path.isdir(src_sub):
-                added_local = True
-                _add_dir("models", src_sub, os.path.join(models_dst, sub), sub)
-        if added_local or os.path.isdir(os.path.join(old_local, "cache")):
-            legacy_roots.append(old_local)
+        # 4) LocalAppData models
+        old_local = _app_paths.legacy_local_app_dir()
+        if os.path.isdir(old_local) and not _is_subpath(old_local, target):
+            added_local = False
+            for sub in ("rapidocr-3.9.2", "anime-head-detect-v2.0s"):
+                src_sub = os.path.join(old_local, sub)
+                if os.path.isdir(src_sub):
+                    added_local = True
+                    _add_dir("models", src_sub, os.path.join(models_dst, sub), sub)
+            if added_local or os.path.isdir(os.path.join(old_local, "cache")):
+                legacy_roots.append(old_local)
 
-    # ~/.cache/si-hyx-*
-    for key, path_obj in _app_paths.legacy_cache_dirs().items():
-        src_str = str(path_obj)
-        if os.path.isdir(src_str) and not _is_subpath(src_str, target):
-            legacy_roots.append(src_str)
-            _add_dir("models", src_str, os.path.join(models_dst, key),
-                     f"si-hyx-{key}", skip_venvs=True)
+        # ~/.cache/si-hyx-*
+        for key, path_obj in _app_paths.legacy_cache_dirs().items():
+            src_str = str(path_obj)
+            if os.path.isdir(src_str) and not _is_subpath(src_str, target):
+                legacy_roots.append(src_str)
+                _add_dir("models", src_str, os.path.join(models_dst, key),
+                         f"si-hyx-{key}", skip_venvs=True)
 
     total_bytes = sum(g["bytes"] for g in groups.values())
     has_data = any(g["file_count"] > 0 for g in groups.values())
@@ -635,6 +641,59 @@ def rewrite_migrated_paths(target_data_dir: str, old_config_dir: str) -> list[st
 
 # ── Выполнение миграции (Copy-First) ─────────────────────────────────────────
 
+def _backup_and_capture_api_keys(settings_path: str, bak_suffix: str) -> dict[str, str]:
+    """Перед заменой существующего ``settings.json`` сохраняет его резервную
+    копию и извлекает непустые ``api_keys`` (чтобы не потерять ключи, которые
+    пользователь успел ввести заново в v0.8.0)."""
+    if not settings_path or not os.path.isfile(settings_path):
+        return {}
+    bak_path = settings_path + bak_suffix
+    try:
+        if not os.path.exists(bak_path):
+            shutil.copy2(settings_path, bak_path)
+    except OSError:
+        pass
+    try:
+        with open(settings_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("api_keys"), dict):
+            return {
+                str(k): str(v).strip()
+                for k, v in data["api_keys"].items()
+                if str(v or "").strip()
+            }
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _merge_missing_api_keys(settings_path: str, extra_keys: dict[str, str]) -> bool:
+    """Дополняет перенесённый ``settings.json`` непустыми ключами API из
+    *extra_keys*, если в перенесённом файле соответствующий ключ отсутствует
+    или пуст."""
+    if not extra_keys or not settings_path or not os.path.isfile(settings_path):
+        return False
+    try:
+        with open(settings_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return False
+        cur = data.get("api_keys")
+        if not isinstance(cur, dict):
+            cur = {}
+            data["api_keys"] = cur
+        changed = False
+        for k, v in extra_keys.items():
+            if v and not str(cur.get(k, "") or "").strip():
+                cur[k] = v
+                changed = True
+        if changed:
+            return _save_json_file(settings_path, data)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def execute_migration(
     scan: LegacyScan,
     selected_groups: set[str],
@@ -647,6 +706,13 @@ def execute_migration(
     переписывает внутренние пути и записывает ``data/.migrated.json``."""
     target = os.path.abspath(target_data_dir or _app_paths.DATA_DIR)
     os.makedirs(target, exist_ok=True)
+
+    dst_settings_path = os.path.join(target, "config", "settings.json")
+    preserved_api_keys: dict[str, str] = {}
+    if "config" in selected_groups and os.path.isfile(dst_settings_path):
+        preserved_api_keys = _backup_and_capture_api_keys(
+            dst_settings_path, ".pre_migration.bak",
+        )
 
     groups_to_run = [g for g in ("config", "db", "caches", "models") if g in selected_groups]
     items: list[MigrationItem] = []
@@ -734,6 +800,8 @@ def execute_migration(
 
     rewritten: list[str] = []
     if not cancelled:
+        if preserved_api_keys:
+            _merge_missing_api_keys(dst_settings_path, preserved_api_keys)
         rewritten = rewrite_migrated_paths(target, scan.legacy_config_dir)
         marker_path = _app_paths.migrated_marker_path(target)
         marker_data = {
@@ -762,9 +830,29 @@ def execute_migration(
 
 # ── Импорт данных из другой папки SI-HYX ─────────────────────────────────────
 
+_LEGACY_FLAT_MARKERS = (
+    "settings.json",
+    "editor_settings.json",
+    "animepack_shikimori_db.json",
+)
+
+
+def is_legacy_flat_folder(folder: str) -> bool:
+    """True, если *folder* — плоская папка настроек старого формата
+    (например, ``%APPDATA%\\unified_media_tool``), без подпапок ``config/db/cache``."""
+    raw = str(folder or "").strip()
+    if not raw or not os.path.isdir(raw):
+        return False
+    abs_dir = os.path.abspath(raw)
+    if any(os.path.isdir(os.path.join(abs_dir, m)) for m in ("config", "db", "cache")):
+        return False
+    return any(os.path.isfile(os.path.join(abs_dir, m)) for m in _LEGACY_FLAT_MARKERS)
+
+
 def resolve_import_source(folder: str) -> str:
-    """Находит папку ``data/`` внутри выбранной папки SI-HYX (или принимает саму ``data/``).
-    Возвращает путь к ``data/`` либо пустую строку, если данных SI-HYX не найдено."""
+    """Находит папку ``data/`` внутри выбранной папки SI-HYX, саму ``data/``
+    или старую системную папку ``unified_media_tool`` (плоский формат).
+    Возвращает найденный путь либо пустую строку."""
     raw = str(folder or "").strip()
     if not raw or not os.path.isdir(raw):
         return ""
@@ -775,6 +863,8 @@ def resolve_import_source(folder: str) -> str:
     sub = os.path.join(abs_dir, "data")
     if os.path.isdir(sub) and any(os.path.isdir(os.path.join(sub, m)) for m in markers):
         return sub
+    if is_legacy_flat_folder(abs_dir):
+        return abs_dir
     return ""
 
 
@@ -785,13 +875,46 @@ def import_from_folder(
     progress_cb: Callable[[int, int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
-    """Копирует ``config/``, ``db/``, ``cache/`` из другой установки SI-HYX в *target_data_dir*."""
+    """Копирует ``config/``, ``db/``, ``cache/`` из другой установки SI-HYX
+    (или старой плоской папки ``unified_media_tool``) в *target_data_dir*."""
     src_data = resolve_import_source(source_folder)
     if not src_data:
-        return {"ok": False, "error": "В выбранной папке не найдены данные SI-HYX (data/config, data/db или data/cache)."}
+        return {
+            "ok": False,
+            "error": (
+                "В выбранной папке не найдены данные SI-HYX "
+                "(подпапки data/config, data/db, data/cache или файл settings.json)."
+            ),
+        }
     target = os.path.abspath(target_data_dir or _app_paths.data_dir())
     if _same_path(src_data, target) or _is_subpath(target, src_data) or _is_subpath(src_data, target):
         return {"ok": False, "error": "Нельзя импортировать данные из текущей активной папки данных."}
+
+    # Поддержка плоской папки старых версий (например %APPDATA%\unified_media_tool).
+    if is_legacy_flat_folder(src_data):
+        scan = scan_legacy_data(
+            target, legacy_config_override=src_data, include_system_extras=False,
+        )
+        if not scan.has_data:
+            return {"ok": False, "error": "В выбранной папке не найдено файлов данных SI-HYX."}
+        summary = execute_migration(
+            scan, {"config", "db", "caches"}, target,
+            progress_cb=progress_cb, cancel_event=cancel_event,
+        )
+        return {
+            "ok": not summary.get("cancelled"),
+            "cancelled": bool(summary.get("cancelled")),
+            "files_copied": int(summary.get("files_copied", 0)),
+            "bytes_copied": int(summary.get("bytes_copied", 0)),
+            "errors": list(summary.get("errors") or []),
+            "skipped_venvs": list(summary.get("skipped_venvs") or []),
+            "rewritten": list(summary.get("rewritten") or []),
+        }
+
+    dst_settings_path = os.path.join(target, "config", "settings.json")
+    preserved_api_keys = _backup_and_capture_api_keys(
+        dst_settings_path, ".pre_import.bak",
+    )
 
     subdirs = [d for d in ("config", "db", "cache") if os.path.isdir(os.path.join(src_data, d))]
     total_bytes = 0
@@ -859,6 +982,8 @@ def import_from_folder(
 
     rewritten: list[str] = []
     if not cancelled:
+        if preserved_api_keys:
+            _merge_missing_api_keys(dst_settings_path, preserved_api_keys)
         rewritten = rewrite_migrated_paths(target, os.path.join(src_data, "config"))
         # Переносим флаг strict_tmp, если он был включён в источнике
         if os.path.isfile(_app_paths.strict_tmp_marker_path(src_data)):
@@ -1094,15 +1219,26 @@ def show_migration_wizard(
     root_l.setContentsMargins(16, 14, 16, 14)
     root_l.setSpacing(10)
 
+    has_existing_portable = os.path.isfile(os.path.join(target, "config", "settings.json"))
+
     title = QLabel("Обнаружены данные предыдущей версии SI-HYX")
     title.setStyleSheet("font-size:15px; font-weight:bold; color:#89b4fa;")
     root_l.addWidget(title)
+
+    extra_note = ""
+    if startup and has_existing_portable:
+        extra_note = (
+            "\n\nВаши прежние настройки и ключи API в профиле Windows целы — "
+            "нажмите «Перенести в папку программы», чтобы восстановить их (новые "
+            "ключи API, если вы уже успели их ввести, тоже сохранятся)."
+        )
 
     intro = QLabel(
         f"Теперь SI-HYX хранит настройки, базу и кэши портативно в папке программы:\n"
         f"{target}\n\n"
         f"Исходные файлы в системе не удаляются автоматически — после переноса вы "
         f"сможете проверить работу программы и удалить старые копии в Настройках."
+        f"{extra_note}"
     )
     intro.setWordWrap(True)
     intro.setStyleSheet("color:#cdd6f4; font-size:12px;")
@@ -1142,6 +1278,30 @@ def show_migration_wizard(
         gl.addWidget(sub_lbl)
         checks[gkey] = cb
 
+    # Если места на диске впритык — заранее снимаем галочку с тяжёлых кэшей
+    # (и моделей), чтобы перенос настроек, ключей API и базы прошёл в один клик.
+    auto_unchecked: list[str] = []
+    if free_bytes > 0:
+        for drop_key in ("caches", "models"):
+            sel_now = {k for k, cb in checks.items() if cb.isChecked()}
+            need_now = sum(scan_res.groups[k]["bytes"] for k in sel_now)
+            if free_bytes >= (need_now + _SPACE_MARGIN_BYTES):
+                break
+            if drop_key in checks and checks[drop_key].isChecked():
+                checks[drop_key].setChecked(False)
+                auto_unchecked.append(drop_key)
+
+    if auto_unchecked:
+        names = {"caches": "кэши", "models": "скачанные модели"}
+        dropped_txt = " и ".join(names[k] for k in auto_unchecked if k in names)
+        auto_lbl = QLabel(
+            f"Примечание: на диске мало места, поэтому {dropped_txt} сняты по умолчанию "
+            "(настройки, ключи API и база перенесутся сразу)."
+        )
+        auto_lbl.setWordWrap(True)
+        auto_lbl.setStyleSheet("color:#f9e2af; font-size:11px; padding-top:4px;")
+        gl.addWidget(auto_lbl)
+
     if scan_res.skipped_venvs:
         venv_lbl = QLabel(
             f"Примечание: найдены Python venv ({len(scan_res.skipped_venvs)} шт.) — "
@@ -1172,11 +1332,14 @@ def show_migration_wizard(
     btn_row = QHBoxLayout()
     btn_migrate = QPushButton("Перенести в папку программы (портативно)")
     btn_migrate.setObjectName("b_run")
+    btn_migrate.setDefault(True)
     btn_row.addWidget(btn_migrate)
 
     if startup:
         btn_system = QPushButton("Оставить данные в системе (как раньше)")
-        btn_fresh = QPushButton("Начать с чистого листа")
+        btn_fresh = QPushButton(
+            "Оставить текущие настройки" if has_existing_portable else "Начать с чистого листа"
+        )
         btn_row.addWidget(btn_system)
         btn_row.addWidget(btn_fresh)
     else:
@@ -1366,7 +1529,7 @@ def run_import_dialog(parent) -> bool:
 
     picked = QFileDialog.getExistingDirectory(
         parent,
-        "Выберите папку другой установки SI-HYX или её подпапку data",
+        "Выберите папку другой установки SI-HYX, data/ или unified_media_tool",
         _app_paths.APP_DIR,
     )
     if not picked:
@@ -1378,7 +1541,7 @@ def run_import_dialog(parent) -> bool:
             parent,
             "Данные не найдены",
             f"В папке\n{picked}\nне найдена структура данных SI-HYX "
-            "(подпапки config, db или cache).",
+            "(подпапки config, db, cache или файл settings.json).",
         )
         return False
 
@@ -1464,7 +1627,8 @@ def run_import_dialog(parent) -> bool:
                     "Импорт завершён",
                     f"Скопировано файлов: {res.get('files_copied', 0)} "
                     f"({format_bytes(res.get('bytes_copied', 0))}).{extra}\n\n"
-                    "Перезапустите программу, чтобы применить импортированные настройки и базу.",
+                    "Настройки и база перенесены; текущие изменения в этом окне "
+                    "заблокированы от перезаписи до перезапуска программы.",
                 )
             elif res and not res.get("cancelled"):
                 msgbox_warning(

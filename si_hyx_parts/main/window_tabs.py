@@ -248,6 +248,8 @@ class UnifiedWindowTabsMixin:
             # Сохранённый порядок мог включать эту вкладку — применяем заново.
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки SiQuester")
             self.tab_siquester = None
             self.log(f"Не удалось добавить вкладку SiQuester: {e}")
 
@@ -288,6 +290,8 @@ class UnifiedWindowTabsMixin:
             self._add_tab(self.tab_shikimori, 'shikimori')
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки ShikimoriHYX")
             self.tab_shikimori = None
             self.log(f"Не удалось добавить вкладку ShikimoriHYX: {e}")
 
@@ -343,6 +347,8 @@ class UnifiedWindowTabsMixin:
             self._add_tab(self.tab_subsearch, 'subsearch')
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки «Поиск по сабам»")
             self.tab_subsearch = None
             self.log(f"Не удалось добавить вкладку «Поиск по сабам»: {e}")
 
@@ -397,6 +403,8 @@ class UnifiedWindowTabsMixin:
             self._add_tab(self.tab_coop, 'coop')
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки Collab")
             self.tab_coop = None
             self.log(f"Не удалось добавить вкладку Collab: {e}")
 
@@ -452,6 +460,8 @@ class UnifiedWindowTabsMixin:
             self._add_tab(self.tab_animepack, 'animepack')
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки Генерация аниме-пака")
             self.tab_animepack = None
             self.log(f"Не удалось добавить вкладку Генерация аниме-пака: {e}")
 
@@ -507,6 +517,8 @@ class UnifiedWindowTabsMixin:
             self._add_tab(self.tab_animepack_upgrade, 'animepack_upgrade')
             self._apply_tab_order(getattr(self, "_tab_order", []))
         except Exception as e:
+            import logging as _logging
+            _logging.getLogger("si_hyx.tabs").exception("Ошибка добавления вкладки Апгрейд пака")
             self.tab_animepack_upgrade = None
             self.log(f"Не удалось добавить вкладку Апгрейд пака: {e}")
 

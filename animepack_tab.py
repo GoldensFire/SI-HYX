@@ -81,7 +81,29 @@ try:
     from poster_cache import POSTER_CACHE_MB
     _HAS_CORE, _IMPORT_ERROR = True, ""
 except Exception as e:  # pragma: no cover — нет requests и т.п.
-    _HAS_CORE, _IMPORT_ERROR = False, str(e)
+    import logging as _logging
+    _logging.getLogger("si_hyx.animepack_tab").exception(
+        "Не удалось импортировать ядро генератора аниме-паков"
+    )
+    _HAS_CORE, _IMPORT_ERROR = False, f"{type(e).__name__}: {e}"
+    # Ядро не загрузилось — класс AnimePackTab всё равно должен определиться,
+    # чтобы показать реальную причину в _build_unavailable(), а не падать при
+    # импорте с ложным «partially initialized module 'animepack_tab' has no
+    # attribute 'FRAME_KIND'».
+    FRAME_KIND = "frame"
+    CHAR_KIND = "character"
+    VIDEO_KIND = "video"
+    MANGA_KIND = "manga"
+    PIXEL_KIND = "pixel"
+    ANAGRAM_KIND = "anagram"
+    DIALOGUE_KIND = "dialogue"
+    PLOT_KIND = "plot"
+    DESCRIPTION_AUDIO_KIND = "description_audio"
+    AI_ART_KIND = "ai_art"
+    PIXIV_ART_KIND = "pixiv_art"
+    SAKUGA_KIND = "sakuga"
+    STUDIO_KIND = "studio"
+    EPISODE_KIND = "episode"
 
 # Уровни «размышления» Gemini по-русски. Ключи — то, что уходит в запрос
 # (см. gemini_api.THINKING_LEVELS), подписи — то, что видит человек.

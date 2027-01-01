@@ -240,7 +240,7 @@ def _copy_tree_merge(src_dir: str, dst_dir: str, exclude_top: set = None) -> Non
 def _verify_copied_full(src_root: str, dst_dir: str, leaf: str) -> str:
     """Проверяет целостность скопированного обновления:
     • SHA256 exe совпадает с источником;
-    • python3*.dll и base_library.zip в _internal на месте и нужного размера.
+    • все файлы из _internal скопированы и совпадают по размеру.
     Возвращает "" при успехе или описание проблемы."""
     src_exe = os.path.join(src_root, leaf)
     dst_exe = os.path.join(dst_dir, leaf)
@@ -255,21 +255,28 @@ def _verify_copied_full(src_root: str, dst_dir: str, leaf: str) -> str:
     src_int = os.path.join(src_root, "_internal")
     dst_int = os.path.join(dst_dir, "_internal")
     if os.path.isdir(src_int):
-        critical = []
-        for name in os.listdir(src_int):
-            low = name.lower()
-            if low == "base_library.zip" or (low.startswith("python3") and low.endswith(".dll")):
-                critical.append(name)
-        for name in critical:
-            sp = os.path.join(src_int, name)
-            dp = os.path.join(dst_int, name)
-            if not os.path.isfile(dp):
-                return f"После копирования отсутствует _internal\\{name} (вероятно, удалён антивирусом)."
-            try:
-                if os.path.getsize(dp) != os.path.getsize(sp):
-                    return f"Размер _internal\\{name} не совпал после копирования."
-            except OSError as e:
-                return f"Не удалось проверить _internal\\{name}: {e}"
+        missing = []
+        for root, _dirs, files in os.walk(src_int):
+            rel = os.path.relpath(root, src_int)
+            for name in files:
+                sp = os.path.join(root, name)
+                dp = os.path.join(dst_int, name) if rel == "." else os.path.join(dst_int, rel, name)
+                rel_show = name if rel == "." else os.path.join(rel, name)
+                if not os.path.isfile(dp):
+                    missing.append(rel_show)
+                    continue
+                try:
+                    if os.path.getsize(dp) != os.path.getsize(sp):
+                        missing.append(rel_show)
+                except OSError:
+                    missing.append(rel_show)
+        if missing:
+            shown = ", ".join(missing[:6])
+            more = f" и ещё {len(missing) - 6}" if len(missing) > 6 else ""
+            return (
+                f"После копирования пропали или повреждены файлы _internal ({len(missing)}): "
+                f"{shown}{more} (вероятно, удалены антивирусом)."
+            )
     return ""
 
 
@@ -308,7 +315,15 @@ def _relaunch_app(app_exe: str, dst_dir: str, launch_task: str,
         try:
             DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
             NEWGRP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            subprocess.Popen([app_exe], cwd=dst_dir,
+            env = None
+            try:
+                import app_paths as _app_paths
+                env = _app_paths.clean_relaunch_env(
+                    strip_data_dir=os.path.join(dst_dir, "data"),
+                )
+            except Exception:
+                env = None
+            subprocess.Popen([app_exe], cwd=dst_dir, env=env,
                              creationflags=DETACHED | NEWGRP, close_fds=True)
             log_fn("Relaunch started via detached Popen.")
             return True

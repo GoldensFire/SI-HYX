@@ -182,18 +182,21 @@ def _release_single_instance_mutex():
 
 
 def _relaunch_self():
-    """Запускает новый экземпляр приложения после смены режима хранения."""
+    """Запускает новый экземпляр приложения после смены режима хранения или импорта."""
     _release_single_instance_mutex()
     try:
+        import app_paths as _app_paths
         if getattr(_api.sys, "frozen", False):
             cmd = [_api.sys.executable, *_api.sys.argv[1:]]
         else:
             cmd = [_api.sys.executable, _api.os.path.abspath(_api.__file__), *_api.sys.argv[1:]]
         DETACHED = getattr(_api.subprocess, "DETACHED_PROCESS", 0)
         NEWGRP = getattr(_api.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        env = _app_paths.clean_relaunch_env()
         _api.subprocess.Popen(
             cmd,
             cwd=_api.os.path.dirname(_api.os.path.abspath(cmd[0])),
+            env=env,
             creationflags=DETACHED | NEWGRP if _api.IS_WIN else 0,
             close_fds=True,
         )
@@ -275,6 +278,10 @@ def main():
         from si_hyx_parts.main.portability_migration import run_startup_migration_if_needed
         mig_action = run_startup_migration_if_needed()
     except Exception:
+        import logging as _logging
+        _logging.getLogger("si_hyx.migration").exception(
+            "Ошибка мастера переноса данных на старте"
+        )
         mig_action = "continue"
     if mig_action == "restart_system":
         _relaunch_self()
@@ -327,5 +334,7 @@ def _release_main_window(w):
 
 main.__module__ = _api.__name__
 _api.main = main
+_relaunch_self.__module__ = _api.__name__
+_api._relaunch_self = _relaunch_self
 _release_main_window.__module__ = _api.__name__
 _api._release_main_window = _release_main_window

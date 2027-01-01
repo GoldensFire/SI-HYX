@@ -45,6 +45,9 @@ APP_DIR: str = ""
 DATA_DIR: str = ""
 IS_PORTABLE: bool = False
 PORTABLE_FALLBACK_REASON: str = ""
+EXPLICIT_DATA_DIR: bool = False
+_APPLIED_ENV_DATA_DIR: str = ""
+_APPLIED_ENV_KEYS: set[str] = set()
 _ORIG_TEMP: str = tempfile.gettempdir()
 
 
@@ -91,11 +94,17 @@ def _probe_portable_target(target: str) -> tuple[bool, str]:
 
 def resolve_layout() -> tuple[str, str, bool, str]:
     """Пересчитывает режим хранения и обновляет модульные переменные."""
-    global APP_DIR, DATA_DIR, IS_PORTABLE, PORTABLE_FALLBACK_REASON
+    global APP_DIR, DATA_DIR, IS_PORTABLE, PORTABLE_FALLBACK_REASON, EXPLICIT_DATA_DIR
 
     app_root = _detect_app_dir()
     env_data = os.environ.get("SI_HYX_DATA_DIR", "").strip()
-    if env_data:
+    is_auto_env = bool(
+        _APPLIED_ENV_DATA_DIR
+        and env_data == _APPLIED_ENV_DATA_DIR
+        and not EXPLICIT_DATA_DIR
+    )
+    if env_data and not is_auto_env:
+        EXPLICIT_DATA_DIR = True
         target = os.path.abspath(os.path.expanduser(env_data))
         ok, err = _probe_portable_target(target)
         if ok:
@@ -108,6 +117,7 @@ def resolve_layout() -> tuple[str, str, bool, str]:
         )
         return APP_DIR, DATA_DIR, IS_PORTABLE, PORTABLE_FALLBACK_REASON
 
+    EXPLICIT_DATA_DIR = False
     env_flag = os.environ.get("SI_HYX_PORTABLE", "").strip().lower()
     use_system_marker = os.path.isfile(os.path.join(app_root, ".use_system_data"))
     if env_flag in _FALSY or (use_system_marker and env_flag not in _TRUTHY):
@@ -141,6 +151,17 @@ def resolve_layout() -> tuple[str, str, bool, str]:
 
 
 resolve_layout()
+
+
+def is_explicit_data_dir() -> bool:
+    """True, если ``SI_HYX_DATA_DIR`` задана извне (пользователем, CLI или
+    тестом), а не проставлена автоматически вызовом ``apply_process_env()``."""
+    val = os.environ.get("SI_HYX_DATA_DIR", "").strip()
+    if not val:
+        return False
+    if _APPLIED_ENV_DATA_DIR and val == _APPLIED_ENV_DATA_DIR and not EXPLICIT_DATA_DIR:
+        return False
+    return True
 
 
 def is_portable() -> bool:
@@ -565,20 +586,71 @@ def torch_cache_dir() -> Path:
 
 def apply_process_env() -> None:
     """Выставляет переменные окружения процесса на старте (до импорта PyQt6)."""
+    global _APPLIED_ENV_DATA_DIR
+
+    def _set_default(key: str, value: str) -> None:
+        if key not in os.environ:
+            os.environ[key] = value
+            _APPLIED_ENV_KEYS.add(key)
+
     # Сцена холста крошечная (~30 строк QML) — дисковый кэш в %LOCALAPPDATA% не нужен.
-    os.environ.setdefault("QML_DISABLE_DISK_CACHE", "1")
-    os.environ.setdefault("DENO_DIR", deno_cache_dir())
-    os.environ.setdefault("XDG_CACHE_HOME", xdg_cache_dir())
+    _set_default("QML_DISABLE_DISK_CACHE", "1")
+    _set_default("DENO_DIR", deno_cache_dir())
+    _set_default("XDG_CACHE_HOME", xdg_cache_dir())
     if IS_PORTABLE and DATA_DIR:
-        os.environ["SI_HYX_DATA_DIR"] = DATA_DIR
-        os.environ.setdefault("HF_HOME", str(hf_cache_dir()))
-        os.environ.setdefault("TORCH_HOME", str(torch_cache_dir()))
-        os.environ.setdefault("UV_CACHE_DIR", uv_cache_dir())
-        os.environ.setdefault("UV_PYTHON_INSTALL_DIR", uv_python_dir())
-        os.environ.setdefault("SI_HYX_CHIPTUNE_MODELS", str(chiptune_cache_dir("models")))
-        os.environ.setdefault("SI_HYX_KARAOKE_CACHE", str(karaoke_cache_dir()))
+        if not is_explicit_data_dir():
+            os.environ["SI_HYX_DATA_DIR"] = DATA_DIR
+            _APPLIED_ENV_DATA_DIR = DATA_DIR
+            _APPLIED_ENV_KEYS.add("SI_HYX_DATA_DIR")
+        _set_default("HF_HOME", str(hf_cache_dir()))
+        _set_default("TORCH_HOME", str(torch_cache_dir()))
+        _set_default("UV_CACHE_DIR", uv_cache_dir())
+        _set_default("UV_PYTHON_INSTALL_DIR", uv_python_dir())
+        _set_default("SI_HYX_CHIPTUNE_MODELS", str(chiptune_cache_dir("models")))
+        _set_default("SI_HYX_KARAOKE_CACHE", str(karaoke_cache_dir()))
         if is_strict_tmp():
             apply_strict_tmp(True)
+
+
+def clean_relaunch_env(env: dict[str, str] | None = None,
+                       *, strip_data_dir: str | None = None) -> dict[str, str]:
+    """Очищает окружение перед перезапуском самого SI-HYX от авто-выставленных
+    переменных ``apply_process_env()`` (прежде всего ``SI_HYX_DATA_DIR`` и кэшей
+    внутри ``DATA_DIR``), чтобы новый процесс заново определил режим хранения."""
+    out = os.environ.copy() if env is None else dict(env)
+    for key in tuple(_APPLIED_ENV_KEYS):
+        out.pop(key, None)
+    if not is_explicit_data_dir():
+        out.pop("SI_HYX_DATA_DIR", None)
+
+    check_roots = [r for r in (DATA_DIR, strip_data_dir) if r]
+    if check_roots:
+        norm_roots = [os.path.normcase(os.path.abspath(r)) for r in check_roots]
+        env_data = out.get("SI_HYX_DATA_DIR", "").strip()
+        if env_data:
+            try:
+                norm_env = os.path.normcase(os.path.abspath(env_data))
+                if any(norm_env == nr for nr in norm_roots):
+                    out.pop("SI_HYX_DATA_DIR", None)
+            except OSError:
+                pass
+        for key in ("DENO_DIR", "XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME",
+                    "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
+                    "SI_HYX_CHIPTUNE_MODELS", "SI_HYX_KARAOKE_CACHE",
+                    "TEMP", "TMP", "TMPDIR"):
+            val = out.get(key, "")
+            if not val:
+                continue
+            try:
+                norm_val = os.path.normcase(os.path.abspath(val))
+                if any(os.path.commonpath([norm_val, nr]) == nr for nr in norm_roots):
+                    if key in ("TEMP", "TMP", "TMPDIR"):
+                        out[key] = _ORIG_TEMP
+                    else:
+                        out.pop(key, None)
+            except ValueError:
+                continue
+    return out
 
 
 def apply_subprocess_env(env: dict[str, str] | None = None) -> dict[str, str]:

@@ -551,6 +551,37 @@ class UnifiedWindowSettingsMixin:
             lbl_rem.setStyleSheet("color:#89b4fa; font-size:11px;")
             vmode.addWidget(lbl_rem)
 
+        def _lock_settings_and_offer_restart(title_txt: str, body_txt: str, *, lock_saves: bool = True):
+            if lock_saves:
+                self._settings_readonly = True
+                self._settings_imported_pending_restart = True
+                timer = getattr(self, "_save_timer", None)
+                if timer is not None:
+                    try:
+                        timer.stop()
+                    except Exception:
+                        pass
+            choice = _api.msgbox_actions(
+                dlg,
+                title_txt,
+                body_txt,
+                ["Перезапустить сейчас", "Позже"],
+            )
+            if choice == "Перезапустить сейчас":
+                try:
+                    dlg.accept()
+                except Exception:
+                    pass
+                self._force_close = True
+                try:
+                    self._shutdown_components()
+                except Exception:
+                    pass
+                relaunch = getattr(_api, "_relaunch_self", None)
+                if relaunch is not None:
+                    relaunch()
+                _api.QTimer.singleShot(250, lambda: _api.os._exit(0))
+
         mode_btns = _api.QHBoxLayout()
         btn_open_data = _api.QPushButton("Открыть папку")
         btn_open_data.setIcon(_api.get_icon('fa5s.folder-open'))
@@ -564,17 +595,45 @@ class UnifiedWindowSettingsMixin:
 
         btn_import_data = _api.QPushButton("Импорт из папки…")
         btn_import_data.setToolTip(
-            "Перенести настройки, базу и кэши из старой папки SI-HYX или её подпапки data/"
+            "Перенести настройки, базу и кэши из другой папки SI-HYX, data/ или unified_media_tool"
         )
-        btn_import_data.clicked.connect(lambda: _pm.run_import_dialog(dlg))
+        def _do_import_folder():
+            if _pm.run_import_dialog(dlg):
+                _lock_settings_and_offer_restart(
+                    "Перезапуск SI-HYX",
+                    "Данные успешно импортированы. Перезапустить SI-HYX сейчас, "
+                    "чтобы сразу применить настройки и ключи API?",
+                    lock_saves=True,
+                )
+        btn_import_data.clicked.connect(_do_import_folder)
         mode_btns.addWidget(btn_import_data)
 
         if is_port:
+            legacy_cfg = _app_paths.legacy_config_dir()
+            if legacy_cfg and _api.os.path.isdir(legacy_cfg):
+                btn_migrate_sys = _api.QPushButton("Перенести из системы…")
+                btn_migrate_sys.setToolTip(
+                    "Скопировать настройки, ключи API, базу и кэши из профиля Windows (%APPDATA%)"
+                )
+                def _do_migrate_from_system():
+                    choice = _pm.show_migration_wizard(
+                        dlg, startup=False, target_data_dir=_app_paths.DATA_DIR,
+                    )
+                    if choice == "migrated":
+                        _lock_settings_and_offer_restart(
+                            "Перенос завершён",
+                            "Настройки, ключи API и выбранные данные перенесены из профиля Windows.\n\n"
+                            "Перезапустить SI-HYX сейчас, чтобы применить их?",
+                            lock_saves=True,
+                        )
+                btn_migrate_sys.clicked.connect(_do_migrate_from_system)
+                mode_btns.addWidget(btn_migrate_sys)
+
             btn_switch_mode = _api.QPushButton("Системный режим")
             btn_switch_mode.setToolTip("Создать маркер .use_system_data (папка data/ не удаляется)")
             def _switch_to_system():
                 from PyQt6.QtWidgets import QMessageBox
-                from msgbox import msgbox_information, msgbox_question, msgbox_warning
+                from msgbox import msgbox_question, msgbox_warning
                 ans = msgbox_question(
                     dlg,
                     "Переключить на системный режим",
@@ -585,10 +644,10 @@ class UnifiedWindowSettingsMixin:
                 if ans != QMessageBox.StandardButton.Yes:
                     return
                 if _pm.write_system_mode_marker(clean_empty_data=False):
-                    msgbox_information(
-                        dlg,
+                    _lock_settings_and_offer_restart(
                         "Режим изменён",
-                        "Системный режим включён. Перезапустите программу для применения.",
+                        "Системный режим включён. Перезапустить SI-HYX сейчас для применения?",
+                        lock_saves=False,
                     )
                 else:
                     msgbox_warning(
@@ -610,17 +669,16 @@ class UnifiedWindowSettingsMixin:
                     "Перенести данные из профиля Windows в папку data/ рядом с программой"
                 )
             def _switch_to_portable():
-                from msgbox import msgbox_information
                 choice = _pm.show_migration_wizard(
                     dlg, startup=False, target_data_dir=cand_data,
                 )
                 if choice == "migrated":
                     _pm.remove_system_mode_marker()
-                    msgbox_information(
-                        dlg,
+                    _lock_settings_and_offer_restart(
                         "Перенос завершён",
                         "Данные скопированы в папку программы и портативный режим включён.\n\n"
-                        "Перезапустите SI-HYX, чтобы начать работу из папки data/.",
+                        "Перезапустить SI-HYX сейчас, чтобы начать работу из папки data/?",
+                        lock_saves=False,
                     )
             btn_switch_mode.clicked.connect(_switch_to_portable)
             mode_btns.addWidget(btn_switch_mode)
@@ -1405,9 +1463,13 @@ class UnifiedWindowSettingsMixin:
         if getattr(self, "_loading_settings", False):
             return False
         if getattr(self, "_settings_readonly", False):
-            # Настройки не прочитались при старте — см. _load_settings.
-            self.log("save settings: настройки не прочитались при запуске — "
-                     "сохранение отключено до перезапуска (файл не затёрт)")
+            if getattr(self, "_settings_imported_pending_restart", False):
+                self.log("save settings: настройки перенесены/импортированы — "
+                         "сохранение отключено до перезапуска (файл не затёрт)")
+            else:
+                # Настройки не прочитались при старте — см. _load_settings.
+                self.log("save settings: настройки не прочитались при запуске — "
+                         "сохранение отключено до перезапуска (файл не затёрт)")
             return False
         try:
             timer = getattr(self, "_save_timer", None)

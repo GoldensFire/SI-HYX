@@ -115,12 +115,24 @@ class AnimePackTab(
     # ── UI ────────────────────────────────────────────────────────────────
     def _build_unavailable(self):
         lay = _api.QVBoxLayout(self)
-        lbl = _api.QLabel("Не удалось загрузить вкладку «Генерация аниме-пака».\n\n"
-                     f"{_api._IMPORT_ERROR}")
+        lbl = _api.QLabel(
+            "Не удалось загрузить вкладку «Генерация аниме-пака».\n\n"
+            f"Причина: {_api._IMPORT_ERROR}\n\n"
+            "Если ошибка появилась сразу после обновления, проверьте карантин "
+            "антивируса или скачайте полный архив релиза и распакуйте поверх "
+            "папки программы (папка data/ с настройками и ключами API не затронется)."
+        )
         lbl.setAlignment(_api.Qt.AlignmentFlag.AlignCenter)
         lbl.setWordWrap(True)
-        lbl.setStyleSheet(f"color:{_api.C['text2']}; font-size:13px;")
+        lbl.setStyleSheet(f"color:{_api.C['text2']}; font-size:13px; padding: 0 24px;")
         lay.addStretch(); lay.addWidget(lbl); lay.addStretch()
+        if self.main is not None and hasattr(self.main, "log"):
+            try:
+                self.main.log(
+                    f"Вкладка «Генерация аниме-пака» недоступна: {_api._IMPORT_ERROR}"
+                )
+            except Exception:
+                pass
 
     def _build_ui(self):
         root = _api.QVBoxLayout(self)
